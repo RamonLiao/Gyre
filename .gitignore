@@ -1,0 +1,10 @@
+# Claude-related (per user rule: never commit)
+.claude/
+CLAUDE.md
+tasks/
+
+# Move build artifacts
+move/**/build/
+
+# OS
+.DS_Store
