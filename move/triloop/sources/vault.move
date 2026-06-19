@@ -63,6 +63,23 @@ public fun idle_value<Q, S>(v: &Vault<Q, S>): u64 { balance::value(&v.idle) }
 public fun sleeve_value<Q, S>(v: &Vault<Q, S>): u64 { balance::value(&v.sleeve) }
 public fun version<Q, S>(v: &Vault<Q, S>): u64 { v.version }
 public fun is_killed<Q, S>(v: &Vault<Q, S>): bool { v.state == VaultState::Killed }
+public fun epoch<Q, S>(v: &Vault<Q, S>): u64 { v.epoch }
+public fun is_in_loop<Q, S>(v: &Vault<Q, S>): bool { v.state == VaultState::InLoop }
+
+/// Open the loop: assert entry preconditions, flip Idle -> InLoop.
+/// `public(package)`: only triloop::positions drives loop state; keeps `state` private.
+public(package) fun start_loop<Q, S>(v: &mut Vault<Q, S>) {
+    assert!(v.version == VERSION, errors::wrong_version());
+    assert!(!is_killed(v), errors::kill_switch());
+    assert!(v.state == VaultState::Idle, errors::wrong_state());
+    v.state = VaultState::InLoop;
+}
+
+/// Close the loop: assert InLoop, flip back to Idle.
+public(package) fun end_loop<Q, S>(v: &mut Vault<Q, S>) {
+    assert!(v.state == VaultState::InLoop, errors::wrong_state());
+    v.state = VaultState::Idle;
+}
 
 /// Permissionless LP deposit. Prices off pre-deposit conservative NAV; first
 /// deposit locks DEAD_SHARES (anti-inflation bootstrap). Returns LP shares.

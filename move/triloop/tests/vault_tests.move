@@ -248,3 +248,60 @@ fun prop_total_shares_tracks_supply(a: u64, b: u64) {
     ts::return_shared(v);
     sc.end();
 }
+
+#[test]
+fun start_loop_flips_idle_to_in_loop() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    assert!(!vault::is_in_loop(&v), 0);
+    assert!(vault::epoch(&v) == 0, 1);
+    vault::start_loop(&mut v);
+    assert!(vault::is_in_loop(&v), 2);
+    vault::end_loop(&mut v);
+    assert!(!vault::is_in_loop(&v), 3);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test, expected_failure(abort_code = 1, location = triloop::vault)] // EWrongState: double-open
+fun start_loop_aborts_when_already_in_loop() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    vault::start_loop(&mut v);
+    vault::start_loop(&mut v); // state == InLoop → EWrongState
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test, expected_failure(abort_code = 8, location = triloop::vault)] // EKillSwitch
+fun start_loop_aborts_when_killed() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<vault::AdminCap>();
+    vault::kill(&cap, &mut v);
+    vault::start_loop(&mut v); // killed → EKillSwitch
+    sc.return_to_sender(cap);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test, expected_failure(abort_code = 1, location = triloop::vault)] // EWrongState: end without open
+fun end_loop_aborts_when_idle() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    vault::end_loop(&mut v); // state == Idle → EWrongState
+    ts::return_shared(v);
+    sc.end();
+}
