@@ -53,4 +53,42 @@
 5. **`StrategistCap` intentionally inert until Plan 2 (I-2):** created/transferred by `create` but required by no 1b function (no `errors::not_strategist()` consumer yet). Kept on purpose — Plan 2 strategist ops (loop open/finalize, rebalance) + `ENotStrategist=11` are already designed for it; removing would churn the `create` signature/object set. Not dead-code-to-remove.
 6. **Minor style sweep (non-blocking):** Move-2024 method syntax (`coin.value()`/`balance.join()`/`treasury.mint()`), `assert_eq!` in tests, merged `#[test, expected_failure]` on the two earliest tests, doc comments on `kill`/`resume`. Logged in `.superpowers/sdd/progress.md`.
 
-**Branch:** `plan-1b-vault` (base `5fe831e`); 8 commits (plan + 5 task features + 2 cleanups + tests). Pending final whole-branch review → merge to `main`.
+**Branch:** `plan-1b-vault` (base `5fe831e`); 8 commits (plan + 5 task features + 2 cleanups + tests). Merged to `main`.
+
+---
+
+## 2026-06-19 — Plan 1c executed (`triloop::positions` hot-potato loop lifecycle, TDD, subagent-driven)
+
+**Purpose:** Add the loop-lifecycle layer on top of Plan 1b's vault — `LoopPosition` hot potato enforces a complete open→record→finalize round-trip, making the risk gate structurally unskippable. Dependency-free (primitives in, no external package types): Plan 2 adds the `&MarginManager`/`&PredictPosition` adapter. Spec: `docs/superpowers/specs/2026-06-19-triloop-positions-design.md`.
+
+**Modules added:**
+
+- `triloop::vault` (extended — loop-state surface):
+  - `epoch(): u64` / `is_in_loop(): bool` getters (read-only).
+  - `public(package) start_loop` / `end_loop` — package-internal state transitions (Idle↔InLoop); called only by `positions`.
+
+- `triloop::positions` (new):
+  - `LoopPosition` — hot potato (NO abilities; fields: `vault_id: ID`, `epoch: u64`, `expected_manager_id: ID`).
+  - `open_loop_begin(_: &StrategistCap, vault: &mut Vault, expected_manager_id: ID): LoopPosition` — transitions Vault Idle→InLoop; emits the potato.
+  - `record_and_check<Q,S>(pos: &LoopPosition, vault: &Vault, collateral, borrowed, payoff_floor, actual_manager_id, max_leverage_bps, ltv_limit_bps)` — read-only-ref: validates vault_id provenance + epoch match + manager-id match, then calls `ltv::assert_within_bounds`. Pure invariant check, no state mutation.
+  - `finalize_loop<Q,S>(vault: &mut Vault, pos: LoopPosition, collateral, borrowed, payoff_floor, actual_manager_id, max_leverage_bps, ltv_limit_bps)` — SOLE potato consumer (hot-potato no-drop makes risk gate structurally unskippable); calls `record_and_check` then `end_loop`; transitions InLoop→Idle.
+
+**Tests:** 49/49 pass (`sui move test`), build clean on sui 1.73.1. Plan 1c added 13 tests (suite 36→49):
+- Task 1 (+4 vault loop-state): `start_loop` / `end_loop` happy paths + double-open abort + end-when-idle abort.
+- `positions_tests` (+9): happy round-trip (1); invariant aborts — manager-swap, cross-vault, leverage-exceeded, ltv-exceeded (4); open aborts — double-open, killed (2); property/monkey — `#[random_test]` round-trip at-bounds, monkey at-limit (2).
+
+**Key design decisions:**
+
+- **Dependency-injected boundary (primitives, not external types):** `record_and_check` and `finalize_loop` accept raw `u64` collateral/borrowed/payoff_floor rather than `&MarginManager`/`&PredictPosition`. Keeps Plan 1c fully dependency-free; Plan 2 MUST source these from real position objects — never from strategist-self-reported inputs (CF-3).
+- **`EVaultMismatch = 9` added (split from `EEpochMismatch = 6`):** vault_id provenance failure and epoch mismatch are distinct failure modes (Rule 9: test encodes why behavior matters). Original design said "reuse EEpochMismatch / no new error codes" — overridden per user-approved review finding.
+- **`StrategistCap` now LIVE:** consumed by `open_loop_begin` (closes Plan 1b carry-forward I-2; cap was previously inert).
+
+### ⚠️ Carry-forward to Plan 2
+
+1. **CF-1 — Epoch provenance INERT (shape-only):** `epoch` field in `LoopPosition` is stored and checked for match, but `Vault.epoch` is currently static at 0 (never incremented). Stale-epoch replay is NOT defended against — the field is structural scaffolding only. Plan 2 must add epoch-bump logic (on loop close / settlement) to make this guard meaningful. Do NOT claim replay-defended.
+2. **CF-2 — State machine stops at Idle↔InLoop:** `Settling` state, epoch increment, and upside crystallization are Plan 2. Current `end_loop` transitions directly InLoop→Idle without passing through Settling.
+3. **CF-3 — `record_and_check` trusts primitives:** collateral/borrowed/payoff_floor are caller-supplied `u64` with no on-chain source enforcement. Plan 2 MUST derive these from real `&MarginManager` / `&PredictPosition` objects — never from strategist-self-reported values.
+4. **CF-4 — No `&Clock` / staleness guard:** price/position staleness is not checked. Plan 2 adds `&Clock` and a staleness window to `record_and_check` / `finalize_loop`.
+5. **CF-5 — Limit bounds-validation deferred:** `max_leverage_bps` / `ltv_limit_bps` are passed in as free `u64` params with no range check against vault-configured limits. Plan 2 must validate that the caller-supplied limits do not exceed vault-configured maximums.
+
+**Branch:** `plan-1c-positions`.
