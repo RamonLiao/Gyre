@@ -28,3 +28,23 @@ public fun open_loop_begin<Quote, Sleeve>(
     vault::start_loop(vault); // asserts version/!killed/Idle
     LoopPosition { vault_id, epoch, expected_manager_id }
 }
+
+/// The read-only-ref invariant. `public` so Plan 2's adapter calls it after
+/// reading the real &MarginManager/&PredictPosition. Read-only on the potato
+/// (it survives to finalize). Asserts (in order): vault provenance, epoch
+/// provenance, manager provenance, then leverage + LTV bounds.
+public fun record_and_check<Quote, Sleeve>(
+    pos: &LoopPosition,
+    vault: &Vault<Quote, Sleeve>,
+    collateral: u64,
+    borrowed: u64,
+    payoff_floor: u64,
+    actual_manager_id: ID,
+    max_leverage_bps: u64,
+    ltv_limit_bps: u64,
+) {
+    assert!(pos.vault_id == object::id(vault), errors::epoch_mismatch());
+    assert!(pos.epoch == vault::epoch(vault), errors::epoch_mismatch());
+    assert!(actual_manager_id == pos.expected_manager_id, errors::predict_manager_mismatch());
+    ltv::assert_within_bounds(collateral, borrowed, payoff_floor, max_leverage_bps, ltv_limit_bps);
+}
