@@ -43,8 +43,8 @@ public fun record_and_check<Quote, Sleeve>(
     max_leverage_bps: u64,
     ltv_limit_bps: u64,
 ) {
-    assert!(pos.vault_id == object::id(vault), errors::epoch_mismatch());
-    assert!(pos.epoch == vault::epoch(vault), errors::epoch_mismatch());
+    assert!(pos.vault_id == object::id(vault), errors::vault_mismatch());   // EVaultMismatch
+    assert!(pos.epoch == vault::epoch(vault), errors::epoch_mismatch());    // EEpochMismatch (inert until Plan 2 epoch bump)
     assert!(actual_manager_id == pos.expected_manager_id, errors::predict_manager_mismatch());
     ltv::assert_within_bounds(collateral, borrowed, payoff_floor, max_leverage_bps, ltv_limit_bps);
 }

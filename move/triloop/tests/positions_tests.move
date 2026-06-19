@@ -81,7 +81,7 @@ fun finalize_aborts_on_manager_swap() {
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
 }
 
-#[test, expected_failure(abort_code = 6, location = triloop::positions)] // EEpochMismatch (cross-vault)
+#[test, expected_failure(abort_code = 9, location = triloop::positions)] // EVaultMismatch (cross-vault potato)
 fun finalize_aborts_on_cross_vault_potato() {
     let admin = @0xA;
     let mut sc = ts::begin(admin);
@@ -95,7 +95,7 @@ fun finalize_aborts_on_cross_vault_potato() {
     let cap = sc.take_from_sender<StrategistCap>();
     let mgr = object::id_from_address(@0xBEEF);
     let pos = positions::open_loop_begin(&cap, &mut v1, mgr); // bound to v1
-    // finalize against v2 → pos.vault_id != id(v2) → EEpochMismatch (fires before end_loop)
+    // finalize against v2 → pos.vault_id != id(v2) → EVaultMismatch (fires before end_loop)
     positions::finalize_loop(&mut v2, pos, 10_000, 0, 0, mgr, 30_000, 8_000);
     sc.return_to_sender(cap); ts::return_shared(v1); ts::return_shared(v2); sc.end();
 }
