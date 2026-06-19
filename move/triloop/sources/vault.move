@@ -5,8 +5,7 @@
 module triloop::vault;
 
 use sui::balance::{Self, Balance};
-use sui::coin::{Self, Coin, TreasuryCap};
-use triloop::errors;
+use sui::coin::TreasuryCap;
 use triloop::nav;
 use triloop::share::SHARE;
 
