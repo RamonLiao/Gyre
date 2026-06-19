@@ -52,6 +52,8 @@ public fun record_and_check<Quote, Sleeve>(
 /// SOLE consumer of the potato → the risk gate is UNSKIPPABLE (calls
 /// record_and_check before consuming). Flips InLoop -> Idle.
 /// `public` (not entry): consumes a hot-potato arg (Protocol 124).
+/// NOTE arg order: (vault, pos, ...) here vs record_and_check's (pos, vault, ...)
+/// — `vault` leads here to match the `&mut`-receiver PTB convention.
 public fun finalize_loop<Quote, Sleeve>(
     vault: &mut Vault<Quote, Sleeve>,
     pos: LoopPosition,

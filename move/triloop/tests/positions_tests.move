@@ -10,7 +10,6 @@ public struct USDC has drop {}
 public struct DUSDC has drop {}
 
 // Helper: build a shared vault and return the StrategistCap to the sender.
-#[test_only]
 fun new_vault(sc: &mut ts::Scenario, admin: address) {
     vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
     sc.next_tx(admin);
@@ -135,7 +134,9 @@ fun open_aborts_when_killed() {
 
 #[random_test]
 fun prop_in_bounds_loop_always_round_trips(c: u64, b: u64) {
-    // Bound to in-range, overflow-safe values; keep leverage <= max and ltv <= limit.
+    // Deliberately INTERIOR (not near-boundary): the modulus keeps leverage well
+    // under the 30_000 cap. The exact-limit edge is covered by monkey_at_limit_passes;
+    // the over-limit aborts by finalize_aborts_on_leverage/_on_ltv.
     let collateral = 1_000 + (c % 1_000_000_000);      // > 0
     let borrowed = b % (collateral / 2);                // leverage <= 1.5x, ltv <= ~50%
     let admin = @0xA;
@@ -153,8 +154,10 @@ fun prop_in_bounds_loop_always_round_trips(c: u64, b: u64) {
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
 }
 
+// At-limit PASS case (the `<=` edge). The over-limit aborts live in
+// finalize_aborts_on_leverage / finalize_aborts_on_ltv.
 #[test]
-fun monkey_at_limit_passes_plus_one_aborts_handled_elsewhere() {
+fun monkey_at_limit_passes() {
     // Boundary: leverage exactly at max passes. collateral 10_000, borrowed 20_000
     // → leverage (30_000/10_000)*10_000 = 30_000 bps == max. ltv 20_000/10_000 = 20_000;
     // set ltv_limit 20_000 so both are exactly at limit (<=) → passes.
