@@ -94,5 +94,26 @@ public fun deposit<Quote, Sleeve>(
     coin::mint(&mut vault.share_treasury, lp_shares, ctx)
 }
 
+/// Permissionless LP withdraw. Round-down payout from conservative NAV; never
+/// paused (allowed even when Killed) so LPs can always exit.
+public fun withdraw<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    shares: Coin<SHARE>,
+    ctx: &mut TxContext,
+): Coin<Quote> {
+    assert!(vault.version == VERSION, errors::wrong_version());
+    let s = coin::value(&shares);
+    assert!(s > 0, errors::zero_shares());
+
+    let pre_nav = current_nav(vault);
+    let payout = nav::assets_for_withdraw(s, vault.total_shares, pre_nav);
+    vault.total_shares = vault.total_shares - s;
+    coin::burn(&mut vault.share_treasury, shares);
+
+    let out = balance::split(&mut vault.idle, payout);
+    vault.nav_checkpoint = current_nav(vault);
+    coin::from_balance(out, ctx)
+}
+
 #[test_only]
 public fun set_version_for_testing<Q, S>(v: &mut Vault<Q, S>, ver: u64) { v.version = ver; }

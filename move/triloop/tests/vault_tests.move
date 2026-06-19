@@ -72,6 +72,43 @@ fun second_deposit_priced_off_nav_round_down() {
 }
 
 #[test]
+fun withdraw_returns_proportional_quote() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    let shares = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    // burn 9_000 LP shares: payout = 9000 * 10000 / 10000 = 9000.
+    let out = vault::withdraw(&mut v, shares, sc.ctx());
+    assert!(coin::value(&out) == 9_000, 0);
+    assert!(vault::total_shares(&v) == 1_000, 1); // only dead shares remain
+    assert!(vault::idle_value(&v) == 1_000, 2);
+
+    coin::burn_for_testing(out);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+#[expected_failure(abort_code = 5, location = triloop::vault)] // EZeroShares
+fun withdraw_zero_shares_aborts() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let _seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let empty = coin::zero<triloop::share::SHARE>(sc.ctx());
+    let out = vault::withdraw(&mut v, empty, sc.ctx());
+    coin::burn_for_testing(out);
+    coin::burn_for_testing(_seed);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
 #[expected_failure(abort_code = 5, location = triloop::nav)] // EZeroShares
 fun first_deposit_below_dead_shares_aborts() {
     let admin = @0xA;
