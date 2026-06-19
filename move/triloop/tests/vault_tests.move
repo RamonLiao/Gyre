@@ -1,0 +1,250 @@
+#[test_only]
+module triloop::vault_tests;
+
+use sui::coin;
+use sui::test_scenario as ts;
+use triloop::share;
+use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
+
+// Mock stablecoin types — no external deps; Coin<USDC>/Coin<DUSDC> via mint_for_testing.
+public struct USDC has drop {}
+public struct DUSDC has drop {}
+
+#[test]
+fun create_shares_vault_and_issues_caps() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    let cap = share::new_treasury_for_testing(sc.ctx());
+    vault::create<USDC, DUSDC>(cap, sc.ctx());
+
+    sc.next_tx(admin);
+    let v = sc.take_shared<Vault<USDC, DUSDC>>();
+    assert!(vault::total_shares(&v) == 0, 0);
+    assert!(vault::idle_value(&v) == 0, 1);
+    assert!(vault::version(&v) == 1, 2);
+    assert!(!vault::is_killed(&v), 3);
+    ts::return_shared(v);
+
+    // caps landed with the deployer
+    assert!(sc.has_most_recent_for_sender<AdminCap>(), 4);
+    assert!(sc.has_most_recent_for_sender<StrategistCap>(), 5);
+    sc.end();
+}
+
+#[test]
+fun first_deposit_locks_dead_shares() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    let pay = coin::mint_for_testing<USDC>(10_000, sc.ctx());
+    let shares = vault::deposit(&mut v, pay, sc.ctx());
+    // LP gets amount - 1000 dead shares; total_shares = amount.
+    assert!(coin::value(&shares) == 9_000, 0);
+    assert!(vault::total_shares(&v) == 10_000, 1);
+    assert!(vault::idle_value(&v) == 10_000, 2);
+
+    coin::burn_for_testing(shares);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+fun second_deposit_priced_off_nav_round_down() {
+    let admin = @0xA; let lp = @0xB;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    let d1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    // NAV now = idle 10_000, total_shares 10_000 → 1:1. Deposit 3_333:
+    let d2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(3_333, sc.ctx()), sc.ctx());
+    assert!(coin::value(&d2) == 3_333, 0); // 3333 * 10000 / 10000
+    assert!(vault::total_shares(&v) == 13_333, 1);
+
+    coin::burn_for_testing(d1); coin::burn_for_testing(d2);
+    let _ = lp;
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+fun withdraw_returns_proportional_quote() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    let shares = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    // burn 9_000 LP shares: payout = 9000 * 10000 / 10000 = 9000.
+    let out = vault::withdraw(&mut v, shares, sc.ctx());
+    assert!(coin::value(&out) == 9_000, 0);
+    assert!(vault::total_shares(&v) == 1_000, 1); // only dead shares remain
+    assert!(vault::idle_value(&v) == 1_000, 2);
+
+    coin::burn_for_testing(out);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+#[expected_failure(abort_code = 5, location = triloop::vault)] // EZeroShares
+fun withdraw_zero_shares_aborts() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let _seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let empty = coin::zero<triloop::share::SHARE>(sc.ctx());
+    let out = vault::withdraw(&mut v, empty, sc.ctx());
+    coin::burn_for_testing(out);
+    coin::burn_for_testing(_seed);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+fun withdraw_allowed_when_killed() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let shares = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+
+    let cap = sc.take_from_sender<vault::AdminCap>();
+    vault::kill(&cap, &mut v);
+    let out = vault::withdraw(&mut v, shares, sc.ctx()); // must NOT abort
+    assert!(coin::value(&out) == 9_000, 0);
+
+    coin::burn_for_testing(out);
+    sc.return_to_sender(cap);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+fun deposit_blocked_when_killed() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<vault::AdminCap>();
+    vault::kill(&cap, &mut v);
+    assert!(vault::is_killed(&v), 0);
+    vault::resume(&cap, &mut v);
+    assert!(!vault::is_killed(&v), 1);
+    sc.return_to_sender(cap);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test, expected_failure(abort_code = 8, location = triloop::vault)]
+fun deposit_aborts_when_killed() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<vault::AdminCap>();
+    vault::kill(&cap, &mut v);
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    coin::burn_for_testing(s);
+    sc.return_to_sender(cap);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test, expected_failure(abort_code = 15, location = triloop::vault)]
+fun deposit_aborts_on_version_mismatch() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    vault::set_version_for_testing(&mut v, 999); // simulate post-upgrade stale entry
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    coin::burn_for_testing(s);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+fun seed_sleeve_credits_reserved_balance() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<vault::AdminCap>();
+    vault::seed_sleeve(&cap, &mut v, coin::mint_for_testing<DUSDC>(5_000, sc.ctx()));
+    assert!(vault::sleeve_value(&v) == 5_000, 0);
+    // sleeve is NAV-excluded in 1b: deposit pricing unaffected.
+    assert!(vault::current_nav(&v) == 0, 1);
+    sc.return_to_sender(cap);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+#[expected_failure(abort_code = 5, location = triloop::nav)] // EZeroShares
+fun first_deposit_below_dead_shares_aborts() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let bad = coin::mint_for_testing<USDC>(1_000, sc.ctx()); // == DEAD_SHARES, not >
+    let s = vault::deposit(&mut v, bad, sc.ctx());
+    coin::burn_for_testing(s);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+fun roundtrip_never_profits_lp() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    // First LP seeds; second LP deposits then immediately withdraws.
+    let seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(1_000_000, sc.ctx()), sc.ctx());
+    let s2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(777_777, sc.ctx()), sc.ctx());
+    let back = vault::withdraw(&mut v, s2, sc.ctx());
+    // Conservative NAV + round-down: round-tripper can never extract more than they put in.
+    assert!(coin::value(&back) <= 777_777, 0);
+
+    coin::burn_for_testing(seed); coin::burn_for_testing(back);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[random_test]
+fun prop_total_shares_tracks_supply(a: u64, b: u64) {
+    // Bound inputs: avoid u128 overflow in share math, ensure > DEAD_SHARES.
+    let d1 = 1_001 + (a % 1_000_000_000);
+    let d2 = 1 + (b % 1_000_000_000);
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    let c1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d1, sc.ctx()), sc.ctx());
+    let c2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d2, sc.ctx()), sc.ctx());
+    // total_shares == LP coins held + dead shares == coin supply.
+    let supply = coin::value(&c1) + coin::value(&c2) + 1_000;
+    assert!(vault::total_shares(&v) == supply, 0);
+
+    coin::burn_for_testing(c1); coin::burn_for_testing(c2);
+    ts::return_shared(v);
+    sc.end();
+}

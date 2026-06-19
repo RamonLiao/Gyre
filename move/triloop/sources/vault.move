@@ -1,0 +1,138 @@
+/// TriLoop Vault shared object (Plan 1b core: deposit/withdraw, dead-share
+/// bootstrap, kill switch, version gate). Generic over the Quote (deposit/NAV)
+/// and Sleeve (Predict DUSDC, layout-reserved) stablecoins so it stays
+/// dependency-free. Protocol caps + position-derived NAV land in Plan 2.
+module triloop::vault;
+
+use sui::balance::{Self, Balance};
+use sui::coin::{Self, Coin, TreasuryCap};
+use triloop::errors;
+use triloop::nav;
+use triloop::share::SHARE;
+
+const VERSION: u64 = 1;
+
+public enum VaultState has copy, drop, store { Idle, InLoop, Settling, Killed }
+
+public struct AdminCap has key, store { id: UID }
+public struct StrategistCap has key, store { id: UID }
+
+public struct Vault<phantom Quote, phantom Sleeve> has key {
+    id: UID,
+    version: u64,
+    idle: Balance<Quote>,            // deposit/withdraw float (+ iron_bank buffer, Plan 2)
+    sleeve: Balance<Sleeve>,         // Predict sleeve — layout-reserved, NAV-excluded in 1b
+    keeper_reserve: Balance<Quote>,  // mgmt-fee-funded — layout-reserved, excluded from NAV
+    insurance_fund: Balance<Quote>,  // perf-fee-funded — layout-reserved, excluded from NAV
+    share_treasury: TreasuryCap<SHARE>,
+    total_shares: u64,
+    nav_checkpoint: u128,
+    epoch: u64,
+    last_fee_ts_ms: u64,
+    state: VaultState,
+}
+
+public fun create<Quote, Sleeve>(treasury: TreasuryCap<SHARE>, ctx: &mut TxContext) {
+    let vault = Vault<Quote, Sleeve> {
+        id: object::new(ctx),
+        version: VERSION,
+        idle: balance::zero(),
+        sleeve: balance::zero(),
+        keeper_reserve: balance::zero(),
+        insurance_fund: balance::zero(),
+        share_treasury: treasury,
+        total_shares: 0,
+        nav_checkpoint: 0,
+        epoch: 0,
+        last_fee_ts_ms: 0,
+        state: VaultState::Idle,
+    };
+    transfer::share_object(vault);
+    transfer::public_transfer(AdminCap { id: object::new(ctx) }, ctx.sender());
+    transfer::public_transfer(StrategistCap { id: object::new(ctx) }, ctx.sender());
+}
+
+/// Conservative live NAV. 1b: idle Quote only — protocol legs (iron_bank value,
+/// payoff_floor, sleeve, margin debt) are 0 until Plan 2 wires them.
+public fun current_nav<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>): u128 {
+    nav::live_nav(balance::value(&vault.idle), 0, 0, 0, 0)
+}
+
+public fun total_shares<Q, S>(v: &Vault<Q, S>): u64 { v.total_shares }
+public fun idle_value<Q, S>(v: &Vault<Q, S>): u64 { balance::value(&v.idle) }
+public fun sleeve_value<Q, S>(v: &Vault<Q, S>): u64 { balance::value(&v.sleeve) }
+public fun version<Q, S>(v: &Vault<Q, S>): u64 { v.version }
+public fun is_killed<Q, S>(v: &Vault<Q, S>): bool { v.state == VaultState::Killed }
+
+/// Permissionless LP deposit. Prices off pre-deposit conservative NAV; first
+/// deposit locks DEAD_SHARES (anti-inflation bootstrap). Returns LP shares.
+public fun deposit<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    payment: Coin<Quote>,
+    ctx: &mut TxContext,
+): Coin<SHARE> {
+    assert!(vault.version == VERSION, errors::wrong_version());
+    assert!(!is_killed(vault), errors::kill_switch());
+
+    let amount = coin::value(&payment);
+    let pre_nav = current_nav(vault);
+
+    let lp_shares = if (vault.total_shares == 0) {
+        let s = nav::shares_for_deposit(amount, 0, pre_nav); // amount - DEAD_SHARES
+        let dead = coin::mint(&mut vault.share_treasury, nav::dead_shares(), ctx);
+        transfer::public_transfer(dead, @0x0); // permanently locked
+        vault.total_shares = amount;            // s + DEAD_SHARES
+        s
+    } else {
+        let s = nav::shares_for_deposit(amount, vault.total_shares, pre_nav);
+        vault.total_shares = vault.total_shares + s;
+        s
+    };
+
+    balance::join(&mut vault.idle, coin::into_balance(payment));
+    vault.nav_checkpoint = current_nav(vault);
+    coin::mint(&mut vault.share_treasury, lp_shares, ctx)
+}
+
+/// Permissionless LP withdraw. Round-down payout from conservative NAV; never
+/// paused (allowed even when Killed) so LPs can always exit.
+public fun withdraw<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    shares: Coin<SHARE>,
+    ctx: &mut TxContext,
+): Coin<Quote> {
+    assert!(vault.version == VERSION, errors::wrong_version());
+    let s = coin::value(&shares);
+    assert!(s > 0, errors::zero_shares());
+
+    let pre_nav = current_nav(vault);
+    let payout = nav::assets_for_withdraw(s, vault.total_shares, pre_nav);
+    vault.total_shares = vault.total_shares - s;
+    coin::burn(&mut vault.share_treasury, shares);
+
+    let out = balance::split(&mut vault.idle, payout);
+    vault.nav_checkpoint = current_nav(vault);
+    coin::from_balance(out, ctx)
+}
+
+public fun kill<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
+    vault.state = VaultState::Killed;
+}
+
+public fun resume<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
+    vault.state = VaultState::Idle;
+}
+
+/// Bump a stale vault to the current module version after an upgrade.
+public fun migrate<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
+    assert!(vault.version < VERSION, errors::wrong_version());
+    vault.version = VERSION;
+}
+
+/// Admin seeds the Predict sleeve (layout-reserved; Plan 2 deploys it to Predict).
+public fun seed_sleeve<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>, c: Coin<S>) {
+    balance::join(&mut vault.sleeve, coin::into_balance(c));
+}
+
+#[test_only]
+public fun set_version_for_testing<Q, S>(v: &mut Vault<Q, S>, ver: u64) { v.version = ver; }
