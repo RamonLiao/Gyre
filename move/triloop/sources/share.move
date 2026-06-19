@@ -4,8 +4,6 @@
 module triloop::share;
 
 use sui::coin;
-use std::option;
-use sui::transfer;
 
 /// One-time witness + LP share coin type.
 public struct SHARE has drop {}

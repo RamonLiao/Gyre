@@ -15,6 +15,6 @@ fun mint_then_burn_roundtrips_supply() {
     assert!(coin::total_supply(&cap) == 500, 1);
     cap.burn(c);
     assert!(coin::total_supply(&cap) == 0, 2);
-    sui::test_utils::destroy(cap);
+    std::unit_test::destroy(cap);
     sc.end();
 }
