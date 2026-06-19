@@ -130,3 +130,42 @@ fun open_aborts_when_killed() {
     positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr, 30_000, 8_000); // unreachable, consumes
     sc.return_to_sender(acap); sc.return_to_sender(scap); ts::return_shared(v); sc.end();
 }
+
+// ── Task 5: round-trip property + at-limit monkey tests ──
+
+#[random_test]
+fun prop_in_bounds_loop_always_round_trips(c: u64, b: u64) {
+    // Bound to in-range, overflow-safe values; keep leverage <= max and ltv <= limit.
+    let collateral = 1_000 + (c % 1_000_000_000);      // > 0
+    let borrowed = b % (collateral / 2);                // leverage <= 1.5x, ltv <= ~50%
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+
+    let pos = positions::open_loop_begin(&cap, &mut v, mgr);
+    // floor = 0 (conservative). max_leverage 30_000 bps (3x), ltv_limit 8_000 bps (80%).
+    positions::finalize_loop(&mut v, pos, collateral, borrowed, 0, mgr, 30_000, 8_000);
+    assert!(!vault::is_in_loop(&v), 0); // round-trip back to Idle
+
+    sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
+
+#[test]
+fun monkey_at_limit_passes_plus_one_aborts_handled_elsewhere() {
+    // Boundary: leverage exactly at max passes. collateral 10_000, borrowed 20_000
+    // → leverage (30_000/10_000)*10_000 = 30_000 bps == max. ltv 20_000/10_000 = 20_000;
+    // set ltv_limit 20_000 so both are exactly at limit (<=) → passes.
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+    let pos = positions::open_loop_begin(&cap, &mut v, mgr);
+    positions::finalize_loop(&mut v, pos, 10_000, 20_000, 0, mgr, 30_000, 20_000);
+    assert!(!vault::is_in_loop(&v), 0);
+    sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
