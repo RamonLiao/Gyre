@@ -115,5 +115,24 @@ public fun withdraw<Quote, Sleeve>(
     coin::from_balance(out, ctx)
 }
 
+public fun kill<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
+    vault.state = VaultState::Killed;
+}
+
+public fun resume<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
+    vault.state = VaultState::Idle;
+}
+
+/// Bump a stale vault to the current module version after an upgrade.
+public fun migrate<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
+    assert!(vault.version < VERSION, errors::wrong_version());
+    vault.version = VERSION;
+}
+
+/// Admin seeds the Predict sleeve (layout-reserved; Plan 2 deploys it to Predict).
+public fun seed_sleeve<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>, c: Coin<S>) {
+    balance::join(&mut vault.sleeve, coin::into_balance(c));
+}
+
 #[test_only]
 public fun set_version_for_testing<Q, S>(v: &mut Vault<Q, S>, ver: u64) { v.version = ver; }
