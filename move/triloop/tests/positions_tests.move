@@ -1,0 +1,132 @@
+#[test_only]
+module triloop::positions_tests;
+
+use sui::test_scenario as ts;
+use triloop::share;
+use triloop::vault::{Self, Vault, StrategistCap};
+use triloop::positions::{Self, LoopPosition};
+
+public struct USDC has drop {}
+public struct DUSDC has drop {}
+
+// Helper: build a shared vault and return the StrategistCap to the sender.
+#[test_only]
+fun new_vault(sc: &mut ts::Scenario, admin: address) {
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+}
+
+#[test]
+fun open_loop_begin_binds_provenance_and_flips_state() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+
+    let pos = positions::open_loop_begin(&cap, &mut v, mgr);
+    assert!(vault::is_in_loop(&v), 0);
+
+    // Consume the potato (hot potato has no drop) via finalize — added in Task 4.
+    // Until Task 4 exists, this test will not compile; that's expected (see Step 3).
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr, 30_000, 8_000);
+    assert!(!vault::is_in_loop(&v), 1);
+
+    sc.return_to_sender(cap);
+    ts::return_shared(v);
+    sc.end();
+}
+
+// ── Task 3: record_and_check invariant tests (need finalize_loop from Task 4) ──
+
+#[test, expected_failure(abort_code = 2, location = triloop::ltv)] // ELeverageExceeded
+fun finalize_aborts_on_leverage() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+    let pos = positions::open_loop_begin(&cap, &mut v, mgr);
+    // collateral 10_000, borrowed 100_000 → leverage 110_000 bps > max 30_000 → abort 2
+    positions::finalize_loop(&mut v, pos, 10_000, 100_000, 0, mgr, 30_000, 90_000);
+    sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
+
+#[test, expected_failure(abort_code = 3, location = triloop::ltv)] // ELtvExceeded
+fun finalize_aborts_on_ltv() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+    let pos = positions::open_loop_begin(&cap, &mut v, mgr);
+    // leverage 12_000 <= 30_000 ok; ltv 2_000 bps > limit 1_000 → abort 3
+    positions::finalize_loop(&mut v, pos, 10_000, 2_000, 0, mgr, 30_000, 1_000);
+    sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
+
+#[test, expected_failure(abort_code = 10, location = triloop::positions)] // EPredictManagerMismatch
+fun finalize_aborts_on_manager_swap() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let pos = positions::open_loop_begin(&cap, &mut v, object::id_from_address(@0xA1));
+    // finalize against a DIFFERENT manager → EPredictManagerMismatch
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, object::id_from_address(@0xB2), 30_000, 8_000);
+    sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
+
+#[test, expected_failure(abort_code = 6, location = triloop::positions)] // EEpochMismatch (cross-vault)
+fun finalize_aborts_on_cross_vault_potato() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    // vault 1
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    // vault 2
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v1 = sc.take_shared<Vault<USDC, DUSDC>>();
+    let mut v2 = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+    let pos = positions::open_loop_begin(&cap, &mut v1, mgr); // bound to v1
+    // finalize against v2 → pos.vault_id != id(v2) → EEpochMismatch (fires before end_loop)
+    positions::finalize_loop(&mut v2, pos, 10_000, 0, 0, mgr, 30_000, 8_000);
+    sc.return_to_sender(cap); ts::return_shared(v1); ts::return_shared(v2); sc.end();
+}
+
+#[test, expected_failure(abort_code = 1, location = triloop::vault)] // EWrongState: double open
+fun open_aborts_when_already_in_loop() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+    let pos1 = positions::open_loop_begin(&cap, &mut v, mgr);
+    let pos2 = positions::open_loop_begin(&cap, &mut v, mgr); // aborts: state == InLoop
+    // Unreachable at runtime, but compiler needs both potatoes consumed:
+    positions::finalize_loop(&mut v, pos1, 10_000, 0, 0, mgr, 30_000, 8_000);
+    positions::finalize_loop(&mut v, pos2, 10_000, 0, 0, mgr, 30_000, 8_000);
+    sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
+
+#[test, expected_failure(abort_code = 8, location = triloop::vault)] // EKillSwitch
+fun open_aborts_when_killed() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    new_vault(&mut sc, admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let acap = sc.take_from_sender<vault::AdminCap>();
+    vault::kill(&acap, &mut v);
+    let scap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+    let pos = positions::open_loop_begin(&scap, &mut v, mgr); // aborts: killed
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr, 30_000, 8_000); // unreachable, consumes
+    sc.return_to_sender(acap); sc.return_to_sender(scap); ts::return_shared(v); sc.end();
+}

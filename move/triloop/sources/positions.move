@@ -48,3 +48,22 @@ public fun record_and_check<Quote, Sleeve>(
     assert!(actual_manager_id == pos.expected_manager_id, errors::predict_manager_mismatch());
     ltv::assert_within_bounds(collateral, borrowed, payoff_floor, max_leverage_bps, ltv_limit_bps);
 }
+
+/// SOLE consumer of the potato → the risk gate is UNSKIPPABLE (calls
+/// record_and_check before consuming). Flips InLoop -> Idle.
+/// `public` (not entry): consumes a hot-potato arg (Protocol 124).
+public fun finalize_loop<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    pos: LoopPosition,
+    collateral: u64,
+    borrowed: u64,
+    payoff_floor: u64,
+    actual_manager_id: ID,
+    max_leverage_bps: u64,
+    ltv_limit_bps: u64,
+) {
+    record_and_check(&pos, vault, collateral, borrowed, payoff_floor,
+        actual_manager_id, max_leverage_bps, ltv_limit_bps);
+    let LoopPosition { vault_id: _, epoch: _, expected_manager_id: _ } = pos; // destructure-consume
+    vault::end_loop(vault);
+}
