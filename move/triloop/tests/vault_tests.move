@@ -206,3 +206,45 @@ fun first_deposit_below_dead_shares_aborts() {
     ts::return_shared(v);
     sc.end();
 }
+
+#[test]
+fun roundtrip_never_profits_lp() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    // First LP seeds; second LP deposits then immediately withdraws.
+    let seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(1_000_000, sc.ctx()), sc.ctx());
+    let s2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(777_777, sc.ctx()), sc.ctx());
+    let back = vault::withdraw(&mut v, s2, sc.ctx());
+    // Conservative NAV + round-down: round-tripper can never extract more than they put in.
+    assert!(coin::value(&back) <= 777_777, 0);
+
+    coin::burn_for_testing(seed); coin::burn_for_testing(back);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[random_test]
+fun prop_total_shares_tracks_supply(a: u64, b: u64) {
+    // Bound inputs: avoid u128 overflow in share math, ensure > DEAD_SHARES.
+    let d1 = 1_001 + (a % 1_000_000_000);
+    let d2 = 1 + (b % 1_000_000_000);
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+
+    let c1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d1, sc.ctx()), sc.ctx());
+    let c2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d2, sc.ctx()), sc.ctx());
+    // total_shares == LP coins held + dead shares == coin supply.
+    let supply = coin::value(&c1) + coin::value(&c2) + 1_000;
+    assert!(vault::total_shares(&v) == supply, 0);
+
+    coin::burn_for_testing(c1); coin::burn_for_testing(c2);
+    ts::return_shared(v);
+    sc.end();
+}
