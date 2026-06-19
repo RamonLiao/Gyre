@@ -24,3 +24,31 @@
 2. **NAV source = on-chain position values, NOT raw `balanceOf`** — else first-deposit donation/inflation attack survives the 1000 DEAD_SHARES. `live_nav` inputs must come from real position objects (iron_bank value, payoff_floor, margin_debt), not direct-transfer-inflatable idle balance.
 
 **Known risks:** `leverage_bps`/`ltv_bps` abort (instead of returning sentinel) at tiny-collateral + huge-borrowed extremes — acceptable, abort = rejection in `assert_within_bounds`.
+
+---
+
+## 2026-06-19 — Plan 1b executed (`triloop::vault` shared object, TDD, subagent-driven)
+
+**Purpose:** Wire Plan 1's pure NAV/share math to real `Balance`/`Coin` flows — permissionless deposit/withdraw at conservative live NAV, dead-share bootstrap, kill switch, version gate. Dependency-free (`test_scenario` + mock coins). Plan: `docs/superpowers/plans/2026-06-19-triloop-vault-object.md`.
+
+**Modules added:**
+- `triloop::share` — `SHARE` LP coin (OTW + `init` creating `TreasuryCap<SHARE>` + frozen metadata; `#[test_only] new_treasury_for_testing`).
+- `triloop::vault` — `Vault<phantom Quote, phantom Sleeve> has key` (shared); `VaultState` enum (Idle/InLoop/Settling/Killed); `AdminCap`/`StrategistCap` (`key,store`); `create`, `deposit`, `withdraw`, admin `kill`/`resume`/`migrate`/`seed_sleeve`; getters; `VERSION=1` gate.
+
+**Tests:** 36/36 pass (`sui move test`), build clean on sui 1.73.1. Plan 1b added 14 vault/share tests incl. `roundtrip_never_profits_lp` + `#[random_test] prop_total_shares_tracks_supply` (supply-invariant). Security-reviewed per task (move-code-quality + sui-security-guard); deposit/withdraw vectors (inflation, drain, supply drift, NAV pre/post, kill asymmetry, last-withdrawer) all clean.
+
+**Key design decisions:**
+- **Generic `Vault<Quote, Sleeve>`** (vs design §7 "Vault not generic"): genericity is on the *balances* (keeps unit tests dep-free with `coin::mint_for_testing` mocks); the design §7 statement was about avoiding the *MarginManager* generic — compatible, but **flagged**: Plan 2 must confirm the concrete DBUSDC/DUSDC instantiation matches and decide whether to keep generics or pin types.
+- **Share token `SHARE` stays concrete** (not generic): one fungible supply ↔ one vault. MVP = single vault deployment. `TreasuryCap<SHARE>` held inside the Vault (only deposit/withdraw mint/burn).
+- **Dead shares inflate `total_shares`, not just the LP cut:** first deposit → `total_shares = amount`, LP gets `amount − 1000`, 1000 minted & locked at `@0x0`. Invariant `total_shares == SHARE supply` holds after every entry (property-tested).
+- **Kill asymmetry:** `deposit` aborts when Killed (EKillSwitch); `withdraw` never does (LP exit must never be paused).
+- **Admin param order = cap-first** (`_: &AdminCap` first) — deviates from move-code-quality's object-first preference; chosen for consistency + Mysten/DeepBook idiom (Rule 7 pick-one). Capability presence IS the authorization (no sender check).
+- **`create` transfers caps to `ctx.sender()`** → emits a benign `self_transfer` lint. Acceptable for hackathon; Plan 2/prod may return caps for PTB composability.
+
+### ⚠️ Carry-forward to Plan 2
+1. **NAV is idle-Quote-only in 1b** — `current_nav = live_nav(idle, 0,0,0,0)`. `sleeve`/`keeper_reserve`/`insurance_fund` are layout-reserved but NAV-excluded. Plan 2 must wire position-derived NAV (iron_bank value / payoff_floor / margin debt) — and re-review the inflation analysis once NAV ≠ idle (Plan 1 carry-forward #2 still open).
+2. **Cap fields + manager IDs deferred:** `supplier_cap`, three Predict caps, `predict_manager_id`, `margin_manager_id` not in the struct yet — add in Plan 2 (no layout migration needed for the reserved balance slots).
+3. **u128 overflow input-bound** (Plan 1 carry-forward #1) still unguarded: `amount × total_shares` / fee math can overflow at near-u64-max inputs (→ abort, no loss). Economically impossible at 6-dec stablecoin scale; add an explicit input bound or doc when protocol legs land.
+4. **Minor style sweep (non-blocking):** Move-2024 method syntax (`coin.value()`/`balance.join()`/`treasury.mint()`), `assert_eq!` in tests, merged `#[test, expected_failure]` on the two earliest tests, doc comments on `kill`/`resume`. Logged in `.superpowers/sdd/progress.md`.
+
+**Branch:** `plan-1b-vault` (base `5fe831e`); 8 commits (plan + 5 task features + 2 cleanups + tests). Pending final whole-branch review → merge to `main`.
