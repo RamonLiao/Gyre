@@ -5,7 +5,8 @@
 module triloop::vault;
 
 use sui::balance::{Self, Balance};
-use sui::coin::TreasuryCap;
+use sui::coin::{Self, Coin, TreasuryCap};
+use triloop::errors;
 use triloop::nav;
 use triloop::share::SHARE;
 
@@ -62,6 +63,36 @@ public fun idle_value<Q, S>(v: &Vault<Q, S>): u64 { balance::value(&v.idle) }
 public fun sleeve_value<Q, S>(v: &Vault<Q, S>): u64 { balance::value(&v.sleeve) }
 public fun version<Q, S>(v: &Vault<Q, S>): u64 { v.version }
 public fun is_killed<Q, S>(v: &Vault<Q, S>): bool { v.state == VaultState::Killed }
+
+/// Permissionless LP deposit. Prices off pre-deposit conservative NAV; first
+/// deposit locks DEAD_SHARES (anti-inflation bootstrap). Returns LP shares.
+public fun deposit<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    payment: Coin<Quote>,
+    ctx: &mut TxContext,
+): Coin<SHARE> {
+    assert!(vault.version == VERSION, errors::wrong_version());
+    assert!(!is_killed(vault), errors::kill_switch());
+
+    let amount = coin::value(&payment);
+    let pre_nav = current_nav(vault);
+
+    let lp_shares = if (vault.total_shares == 0) {
+        let s = nav::shares_for_deposit(amount, 0, pre_nav); // amount - DEAD_SHARES
+        let dead = coin::mint(&mut vault.share_treasury, nav::dead_shares(), ctx);
+        transfer::public_transfer(dead, @0x0); // permanently locked
+        vault.total_shares = amount;            // s + DEAD_SHARES
+        s
+    } else {
+        let s = nav::shares_for_deposit(amount, vault.total_shares, pre_nav);
+        vault.total_shares = vault.total_shares + s;
+        s
+    };
+
+    balance::join(&mut vault.idle, coin::into_balance(payment));
+    vault.nav_checkpoint = current_nav(vault);
+    coin::mint(&mut vault.share_treasury, lp_shares, ctx)
+}
 
 #[test_only]
 public fun set_version_for_testing<Q, S>(v: &mut Vault<Q, S>, ver: u64) { v.version = ver; }
