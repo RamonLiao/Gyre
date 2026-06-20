@@ -92,3 +92,33 @@
 5. **CF-5 — Limit bounds-validation deferred:** `max_leverage_bps` / `ltv_limit_bps` are passed in as free `u64` params with no range check against vault-configured limits. Plan 2 must validate that the caller-supplied limits do not exceed vault-configured maximums.
 
 **Branch:** `plan-1c-positions`.
+
+---
+
+## 2026-06-20 — Plan 2a §0b BLOCKING verification (iron_bank leg, on-chain, NOT yet coded)
+
+Pre-`writing-plans` Task 0. Verified against **live testnet RPC** (sui 1.73.1) — not docs/source.
+
+**🔴 BLOCKER RESOLVED:** `margin_pool::SupplierCap` abilities = **`['Store', 'Key']`** → HAS `store`. The "Vault holds `supplier_cap: Option<SupplierCap>` field" design (spec §3) is VALID. No rework.
+
+**⚠️ Spec §2 adapter signatures were WRONG — `writing-plans` MUST use these actual sigs** (`margin_pool` module, pkg `0xd6a42f4d…`):
+- `supply<T>(pool: &mut MarginPool<T>, registry: &MarginRegistry, cap: &SupplierCap, coin: Coin<T>, referral: Option<ID>, clock: &Clock): u64`
+- `withdraw<T>(pool: &mut MarginPool<T>, registry: &MarginRegistry, cap: &SupplierCap, amount: Option<u64>, clock: &Clock, ctx): Coin<T>`
+- value reader: NO cap-ref fn. Use `user_supply_amount<T>(pool: &MarginPool<T>, supplier_cap_id: object::ID, clock: &Clock): u64` — adapter derives id via `object::id(cap)`. (`total_supply_with_interest`/`get_available_withdrawal` also clock-gated.)
+- `mint_supplier_cap(registry: &MarginRegistry, clock: &Clock, ctx): SupplierCap` — permissionless, returns key+store cap → PTB mint → `install_supplier_cap`.
+
+**Divergences to fold into the plan:**
+1. **`&MarginRegistry` is a NEW required arg** on supply/withdraw → vault `deposit`/`withdraw` PTBs pass BOTH `&mut MarginPool<Quote>` AND `&MarginRegistry` (+ `&Clock`). Adapter sigs gain `registry`.
+2. **`Coin<T>` not `Balance<T>`** at margin boundary → adapter wraps `coin::from_balance`/`coin::into_balance`; vault idle stays `Balance`.
+3. **`&Clock` is REQUIRED** (not optional) on all three → deposit/withdraw definitely gain `&Clock`.
+4. `withdraw` amount = `Option<u64>` (None=all) → Coin; `supply` returns `u64` shares; referral = `option::none()`.
+
+**Re-pinned testnet IDs (2026-06-20):**
+- margin pkg (call target / published-at): `0xd6a42f4df4db73d68cbeb52be66698d2fe6a9464f45ad113ca52b0c6ebd918b6`
+- margin ORIGINAL pkg (type identity — pkg was UPGRADED; use for Move.toml `published-at` vs source): `0xb8620c24c9ea1a4a41e79613d2b3d1d93648d1bb6f6b789a7c8f261c94110e4b`
+- MarginRegistry (shared, initial_shared_version 678163281): `0x48d7640dfae2c6e9ceeada197a7a1643984b5a24c55a0c6c023dac77e0339f75`
+- MarginPool<DBUSDC> (shared, iv 685174154): `0xf08568da93834e1ee04f09902ac7b1e78d3fdf113ab4d2106c7265e95318b14d`
+- DBUSDC: `0xf7152c05930480cd740d7311b5b8b45c6f488e3a53a11c3f74a6fac36a52e0d7::DBUSDC::DBUSDC`
+- (other margin pools confirmed: SUI `0xcdbbe6a7…`, DEEP `0x61064061…`, DBTC `0xf3440b4a…`)
+
+**Still TODO for `writing-plans`:** margin package git rev for Move.toml (source repo `MystenLabs/deepbookv3`, pick testnet-matching rev); confirm DeepBook core transitive dep pulled by margin pkg builds clean on sui 1.73.1.
