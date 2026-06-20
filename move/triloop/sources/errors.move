@@ -8,6 +8,7 @@ const EZeroShares: u64 = 5;
 const EEpochMismatch: u64 = 6;
 const ENotAdmin: u64 = 7;
 const EKillSwitch: u64 = 8;
+const EVaultMismatch: u64 = 9;
 const EPredictManagerMismatch: u64 = 10;
 const ENotStrategist: u64 = 11;
 const EFeeBoundExceeded: u64 = 12;
@@ -24,6 +25,7 @@ public fun zero_shares(): u64 { EZeroShares }
 public fun epoch_mismatch(): u64 { EEpochMismatch }
 public fun not_admin(): u64 { ENotAdmin }
 public fun kill_switch(): u64 { EKillSwitch }
+public fun vault_mismatch(): u64 { EVaultMismatch }
 public fun predict_manager_mismatch(): u64 { EPredictManagerMismatch }
 public fun not_strategist(): u64 { ENotStrategist }
 public fun fee_bound_exceeded(): u64 { EFeeBoundExceeded }

@@ -71,8 +71,8 @@ public fun record_and_check<Quote, Sleeve>(
     max_leverage_bps: u64,
     ltv_limit_bps: u64,
 ) {
-    assert!(pos.vault_id == object::id(vault), errors::epoch_mismatch());
-    assert!(pos.epoch == vault::epoch(vault), errors::epoch_mismatch());
+    assert!(pos.vault_id == object::id(vault), errors::vault_mismatch());   // EVaultMismatch (code 9)
+    assert!(pos.epoch == vault::epoch(vault), errors::epoch_mismatch());    // EEpochMismatch (inert until Plan 2 epoch bump)
     assert!(actual_manager_id == pos.expected_manager_id, errors::predict_manager_mismatch());
     ltv::assert_within_bounds(collateral, borrowed, payoff_floor, max_leverage_bps, ltv_limit_bps);
 }
@@ -101,8 +101,12 @@ public fun finalize_loop<Quote, Sleeve>(
 `set_idle` taking `&StrategistCap` or a friend-style guard). Resolve exact mechanism in
 the plan; prefer the smallest addition that keeps `state` private to `vault`.
 
-No new error codes: reuses `EWrongVersion`/`EKillSwitch`/`EWrongState`/`EEpochMismatch`/
-`EPredictManagerMismatch`/`ELeverageExceeded`/`ELtvExceeded`.
+Error codes: reuses `EWrongVersion`/`EKillSwitch`/`EWrongState`/`EEpochMismatch`/
+`EPredictManagerMismatch`/`ELeverageExceeded`/`ELtvExceeded`. Adds `EVaultMismatch` (code 9)
+for vault-ID provenance — vault_id and epoch are distinct failure modes; epoch assert is
+inert until Plan 2 per CF-1. Override of original "no new error codes" decision — split per
+Rule-9 review (vault_id vs epoch are distinct failure modes; epoch assert is inert until
+Plan 2 per CF-1).
 
 ---
 
@@ -145,7 +149,7 @@ No new error codes: reuses `EWrongVersion`/`EKillSwitch`/`EWrongState`/`EEpochMi
 |---|---|---|---|
 | 1 | Skip the risk check entirely | `LoopPosition` has no `drop` → PTB can't end without `finalize_loop`, which calls `record_and_check` first | ✅ structural |
 | 2 | Open against weak manager A, satisfy check with healthy manager B | `expected_manager_id` bound at `open_loop_begin`; `actual != expected` → `EPredictManagerMismatch` | ✅ |
-| 3 | Reuse a `LoopPosition` against a different vault | `pos.vault_id != object::id(vault)` → `EEpochMismatch` | ✅ |
+| 3 | Reuse a `LoopPosition` against a different vault | `pos.vault_id != object::id(vault)` → `EVaultMismatch` (code 9) | ✅ |
 | 4 | Stale-epoch replay | `pos.epoch != vault.epoch` → `EEpochMismatch` | ⚠️ shape-only (CF-1; epoch static at 0 until Plan 2) |
 | 5 | Open while Killed / already InLoop | `open_loop_begin` asserts `!killed` + `state == Idle` → `EKillSwitch`/`EWrongState` | ✅ |
 
