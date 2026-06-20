@@ -22,6 +22,16 @@
 
 ---
 
+## 0b. BLOCKING verification gate (writing-plans Task 0)
+
+**Before any code, verify against the pinned testnet margin package (`sui-decompile` / on-chain):**
+
+1. **🔴 `SupplierCap` abilities — does it have `store`?** The entire "Vault holds `supplier_cap`" design (§3) requires `SupplierCap has store` so it can live in a struct field. Parent design §1.3 establishes a custody wall: `MarginManager` is `key`-only and **cannot** be wrapped. Parent §3 *assumes* `SupplierCap` has `store` but never verified it. **If `SupplierCap` is `key`-only, the trustless iron_bank leg as designed is impossible and must be reworked** (e.g. cap held by an admin/strategist EOA driving supply in a PTB, losing in-Vault custody). This is the first thing to confirm — everything downstream depends on it.
+2. Exact external fn names/signatures, `MarginPool` type path, margin package git rev, and whether `&Clock` is required for accrual (§2).
+3. **DeepBook + margin must be EXPLICIT `Move.toml` deps** (SUI v1.47+: DeepBook is no longer implicit). `margin_pool` likely transitively needs DeepBook core. Plan 1 made the *framework* implicit and removed the explicit `Sui` dep — this leg goes the other way and adds explicit external deps.
+
+---
+
 ## 1. Scope (single slice)
 
 Wire the **iron_bank lending leg + adapter + real external dependency + e2e test pipeline** as the first of three legs.
@@ -44,7 +54,9 @@ The single import site for the external margin package. Three functions, all gen
 - `withdraw<Quote>(cap: &SupplierCap, pool: &mut MarginPool<Quote>, amount: u64, clock: &Clock, ctx): Balance<Quote>`.
 - `supply_value<Quote>(cap: &SupplierCap, pool: &MarginPool<Quote>, clock: &Clock): u64` — principal + accrued, for NAV.
 
-> ⚠️ **Verification gate (implementation):** the exact external function names/signatures, the `MarginPool` type path, the margin package git rev, and whether `&Clock` is required for accrual MUST be verified against the *pinned* testnet margin package (`sui-deepbook` skill / `sui-decompile` / on-chain). This spec fixes intent, not signatures. Re-pin all IDs per parent design §9 (testnet redeploys).
+All three are `public` (or `public(package)`) — **never `entry`** (Protocol 124: non-public entry functions cannot have hot-potato-entangled arguments; keeping the adapter non-entry stays compatible with the 2c margin-loop potato path and avoids the entry signature-check change).
+
+> ⚠️ **Verification gate (implementation):** the exact external function names/signatures, the `MarginPool` type path, the margin package git rev, and whether `&Clock` is required for accrual MUST be verified against the *pinned* testnet margin package (`sui-deepbook` skill / `sui-decompile` / on-chain) — see §0b. DeepBook + margin are added as **explicit** `Move.toml` deps. This spec fixes intent, not signatures. Re-pin all IDs per parent design §9 (testnet redeploys).
 >
 > ⚠️ **Test boundary (Rule 12, fail loud):** the adapter touches real external types and is **NOT Move-unit-testable**. It is validated only by `sui move build` + a TS e2e script on testnet. The plan and notes must state this explicitly — do not claim adapter unit coverage.
 
@@ -52,13 +64,14 @@ The single import site for the external margin package. Three functions, all gen
 
 ## 3. `triloop::vault` changes
 
-- **New field** `supplier_cap: Option<SupplierCap>`. `create` signature unchanged; an admin function `install_supplier_cap(_: &AdminCap, vault, cap)` installs it post-create (cap minted separately). Avoids `create` churn; no migration (not yet deployed). Resolves Plan 1b CF-2.
+- **New field** `supplier_cap: Option<SupplierCap>` (requires `SupplierCap has store` — see §0b #1). `create` signature unchanged; an admin function `install_supplier_cap(_: &AdminCap, vault, cap)` installs it post-create (cap minted separately). **One-time install: assert `option::is_none` (abort `ECapAlreadyInstalled` if already set)** — no silent cap replacement. Avoids `create` churn; no migration (not yet deployed). Resolves Plan 1b CF-2.
 - **`public(package)` surface for the adapter** (mirrors the Plan 1c loop-state pattern — private state, package functions):
   - `take_idle<Q,S>(vault: &mut Vault<Q,S>, amount: u64): Balance<Q>`
   - `return_idle<Q,S>(vault: &mut Vault<Q,S>, funds: Balance<Q>)`
   - `borrow_supplier_cap<Q,S>(vault: &Vault<Q,S>): &SupplierCap` (aborts if `Option` empty)
 - **`deposit` / `withdraw`** gain `&MarginPool<Quote>` (+ `&Clock` if accrual needs it); internal `current_nav` reads exact `supply_value` and feeds the pure `live_nav`.
 - **iron_bank supply/withdraw entry** = design §4 rebalance flow: **StrategistCap-gated**, performed in **Idle** state, does **not** touch `LoopPosition`/`InLoop` (that is the margin loop, slice 2c).
+- **Events:** emit `SupplyExecuted` / `WithdrawExecuted { vault_id, amount, supply_value_after, epoch }` on each rebalance, so the keeper TS script (P3) and any indexer can track the iron_bank position off-chain. (SUI best practice: state changes emit events.)
 
 ---
 
