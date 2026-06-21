@@ -1,0 +1,24 @@
+# Interface ("header") package for the on-chain deepbook_margin package.
+#
+# WHY a stub instead of the real git dep: deepbook_margin@margin-testnet builds fine
+# but its OWN test sources (tests/helper/*.move) call a Pyth test helper absent from the
+# Pyth rev it pins, so `sui move test` cannot compile the dependency graph (and the
+# Pyth-override has a package-identity catch-22). This stub declares ONLY the types +
+# signatures the iron_bank adapter calls — no tests pulled — so `sui move test` stays green.
+#
+# Linking: Move bytecode references external types by (address, module, name) handle and
+# external functions by signature, NOT by field layout or function body. The `abort 0`
+# bodies never run on-chain; at runtime the REAL package at `published-at` executes.
+# Abilities + phantom + generic arity MUST match the real types exactly (verified against
+# deepbookv3 @ SHA 012346589506b773343c9b1a09664ca23464e607).
+#
+# Addresses (move-notes Plan 2a §0b, live testnet):
+#   deepbook_margin (type identity / original pkg) = 0xb8620c24...
+#   published-at (latest upgraded pkg / call target) = 0xd6a42f4d...
+[package]
+name = "deepbook_margin"
+edition = "2024.beta"
+published-at = "0xd6a42f4df4db73d68cbeb52be66698d2fe6a9464f45ad113ca52b0c6ebd918b6"
+
+[addresses]
+deepbook_margin = "0xb8620c24c9ea1a4a41e79613d2b3d1d93648d1bb6f6b789a7c8f261c94110e4b"
