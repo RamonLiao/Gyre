@@ -19,6 +19,10 @@ const ECapAlreadyInstalled: u64 = 16;
 const EAlreadySettled: u64 = 17;
 const ENoSupplierCap: u64 = 18;
 const EWrongPool: u64 = 19;
+const EWrongPredict: u64 = 20;
+const EStaleMark: u64 = 21;
+const EMarkTooHigh: u64 = 22;
+const ELegConflict: u64 = 23;
 
 public fun wrong_state(): u64 { EWrongState }
 public fun leverage_exceeded(): u64 { ELeverageExceeded }
@@ -39,3 +43,7 @@ public fun cap_already_installed(): u64 { ECapAlreadyInstalled }
 public fun already_settled(): u64 { EAlreadySettled }
 public fun no_supplier_cap(): u64 { ENoSupplierCap }
 public fun wrong_pool(): u64 { EWrongPool }
+public fun wrong_predict(): u64 { EWrongPredict }
+public fun stale_mark(): u64 { EStaleMark }
+public fun mark_too_high(): u64 { EMarkTooHigh }
+public fun leg_conflict(): u64 { ELegConflict }

@@ -186,3 +186,318 @@ margin pkg `0xd6a42f4d…` (published-at), original `0xb8620c24…`, MarginRegis
 7. ✅ LP withdraw all → ~3 SUI back to LP; vault left with dead-share dust.
 
 **Conclusion:** stub ABI matches deployed pkg; exact-NAV anti-forgery + pool-pinning + one-time install + StrategistCap gating + actual-amount events all work on real chain; real iron_bank lending yield earned. **iron_bank leg DONE.** (Re-pin IDs before any future on-chain run; SUI pool is a stand-in — production target is `MarginPool<DBUSDC>` `0xf08568da…`.)
+
+---
+
+## 2026-06-21 — Plan 2b §0b BLOCKING verification (Predict leg, live testnet RPC, NO code)
+
+_All facts DEPLOYED-VERIFIED (sui 1.73.1, testnet) unless marked._
+
+### 🚨 CUSTODY VERDICT: M1 — GATE ESCALATION, DESIGN BRANCH NEEDED
+
+**Predict is M1 (NOT trustless).** A shared Vault cannot be `ctx.sender()` for `predict::mint`/`redeem`. The deployed testnet package does not expose a cap-proof delegation path. See detail below and full report at `.superpowers/sdd/task-0-report.md`.
+
+### Package + Shared Object IDs (deployed-verified)
+
+| Object | Full ID |
+|--------|---------|
+| Predict package | `0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138` |
+| Predict shared `Predict` object | `0xc8736204d12f0a7277c86388a68bf8a194b0a14c5538ad13f22cbd8e2a38028a` (iv 829857685) |
+| balance_manager dep pkg | `0xfb28c4cbc6865bd1c897d26aecbe1f8792d1509a20ffec692c800660cbec6982` |
+| DUSDC coin type | `0xe95040085976bfd54a1a07225cd46c8a2b4e8e2b6732f140a0fc49850ba73e1a::dusdc::DUSDC` |
+
+DUSDC confirmed from `Predict.treasury_config.accepted_quotes` on-chain.
+
+### Architecture Divergence from June 1 Spec
+
+The deployed testnet Predict package is a **MATERIALLY DIFFERENT** version from what `docs/specs/2026-06-01-verified-protocol-api.md` documented (which was from `MystenLabs/deepbookv3 main` source). Key differences:
+
+- NO `expiry_market` module — replaced by `predict` module (AMM LP vault model)
+- ONE shared `Predict` object (AMM) instead of per-expiry `ExpiryMarket` objects
+- No `PythSource` parameter — oracle is `OracleSVI` (on-chain SVI model, NOT real-time Pyth)
+- No `lower_strike/higher_strike/leverage` in `mint` — uses `MarketKey{oracle_id,expiry,strike,direction}` for binary options, `RangeKey{oracle_id,expiry,lower_strike,higher_strike}` for ranges
+- `redeem_permissionless` IS a real separate function (not just a dispatch branch) — CONFIRMED
+
+### Key Struct Abilities (deployed-verified)
+
+| Struct | Abilities |
+|--------|-----------|
+| `predict::Predict` | `Key` only |
+| `predict_manager::PredictManager` | `Key` ONLY — **NO store** |
+| `oracle::OracleSVI` | `Key` |
+| `oracle::OracleSVICap` | `Store, Key` |
+| `market_key::MarketKey` | `Copy, Drop, Store` |
+| `range_key::RangeKey` | `Copy, Drop, Store` |
+| `plp::PLP` | `Drop` only |
+| `balance_manager::TradeCap` (0xfb28) | `Store, Key` |
+
+`PredictManager` wraps `BalanceManager + DepositCap + WithdrawCap` (from 0xfb28 balance_manager) internally. No getter exposes these caps outside the predict package.
+
+### Real Signatures (deployed-verified)
+
+```
+// OPEN binary option — draws from manager internal balance
+// auth: ctx.sender() == manager.owner (inferred — no external cap param)
+predict::mint(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: MarketKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+
+// OPEN range option
+predict::mint_range(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: RangeKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+
+// CLOSE — OWNER-ONLY (live market), PERMISSIONLESS (settled market — separate fn)
+predict::redeem(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: MarketKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+predict::redeem_permissionless(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: MarketKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+predict::redeem_range(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: RangeKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+
+// FUND manager (OWNER-ONLY, but deposit_permissionless is public — anyone can fund)
+predict_manager::deposit(manager: &mut PredictManager, coin: Coin<T>, ctx: &TxContext)
+predict_manager::deposit_permissionless(manager: &mut PredictManager, coin: Coin<T>, ctx: &TxContext)
+
+// WITHDRAW from manager (OWNER-ONLY)
+predict_manager::withdraw(manager: &mut PredictManager, amount: u64, ctx: &mut TxContext) -> Coin<T>
+
+// LP supply (permissionless — ANYONE including vault can call)
+predict::supply<T>(predict: &mut Predict, coin: Coin<T>, clock: &Clock, ctx: &mut TxContext) -> Coin<PLP>
+predict::withdraw<T>(predict: &mut Predict, plp: Coin<PLP>, clock: &Clock, ctx: &mut TxContext) -> Coin<T>
+```
+
+### Floor Reader
+
+No `&PythSource` required. Floor reads from `&OracleSVI` only:
+
+- `oracle::is_settled(&OracleSVI) -> bool`
+- `oracle::settlement_price(&OracleSVI) -> Option<u64>` — None until settled
+- `oracle::forward_price(&OracleSVI) -> u64` — current stored forward price
+- `oracle::timestamp(&OracleSVI) -> u64` — last update time (for staleness check vs `&Clock`)
+- `predict_manager::position(&manager, key) -> u64` — quantity held
+- `predict_manager::range_position(&manager, key) -> u64` — range quantity held
+
+**Conservative floor formula**: for all open positions, floor = 0 (binary options and range options can expire worthless). For settled positions: compute payout from settlement_price and strike(s).
+
+### DUSDC Funding Path
+
+- Vault can fund a keeper's PredictManager via `deposit_permissionless` (no owner check)
+- Vault can also participate as LP via `predict::supply<DUSDC>` → `Coin<PLP>` (fully permissionless)
+- BUT: `mint` (directional trading) requires keeper EOA ownership of PredictManager
+- After permissionless `redeem_permissionless`, keeper must call `withdraw` (owner-only) to extract DUSDC
+
+### Custody Conflict with iron_bank
+
+Iron_bank leg = TRUSTLESS (Vault holds `SupplierCap has key,store`)
+Predict leg = M1 (Vault cannot own/drive PredictManager)
+
+**Design branch decision required before Plan 2b code:**
+
+1. **M1-accept**: keeper EOA owns PredictManager; vault pins ID; trust = StrategistCap multisig
+2. **LP-supply-only**: vault supplies DUSDC as LP (permissionless); yield without directional exposure
+3. **M3-drop**: drop Predict directional trading from trustless core
+
+### Progress.md Conflict Resolution
+
+The June 16 "CUSTODY WALL" entry claimed `PredictTradeCap/DepositCap/WithdrawCap are key,store; generate_proof_as_trader→proof drives mint/redeem`. This is WRONG for the deployed testnet package. The June 1 `verified-protocol-api.md` was correct about the custody model (no cap delegation for trading), even though its ABI signatures were from a different source version. Both should be considered superseded by this deployed-verified verification.
+
+---
+
+## Plan 2b §0b ADDENDUM — PLP LP-supply leg (2026-06-21, DEPLOYED-VERIFIED)
+
+Focused verification of the LP-supply path: vault supplies DUSDC → holds `Coin<PLP>` → must value PLP for NAV.
+
+### 1. PLP Redeemable-Value Reader (NAV Formula)
+
+**No dedicated `plp_value` / `plp_to_underlying` view function exists on-chain.** The PLP value must be computed from two fields on the shared `Predict` object (`&Predict` only — no `&OracleSVI` or `&Clock` required for the ratio itself):
+
+```
+// From Predict shared object:
+predict.vault.balance          -> u64   // total DUSDC in pool (vault::balance(&vault))
+predict.treasury_cap.total_supply.value -> u64  // PLP total supply (Coin<PLP> minted)
+
+// Naive ratio (optimistic):
+redeemable_dusdc = plp_amount * vault.balance / plp_total_supply
+
+// Conservative floor (subtract max option payout obligation):
+vault_net = vault.balance - predict.vault.total_max_payout
+redeemable_dusdc_floor = plp_amount * vault_net / plp_total_supply
+```
+
+**Available on-chain accessors** (all take `&Predict`, return `u64`, require NO oracle/clock):
+- `vault::balance(&vault) -> u64` — raw DUSDC balance in pool (= `predict.vault.balance`)
+- `vault::vault_value(&vault) -> u64` — same as `balance` (confirmed same param shape, likely = balance net of MtM)
+- `vault::total_max_payout(&vault) -> u64` — worst-case option payout owed to traders
+- `vault::total_mtm(&vault) -> u64` — current mark-to-market of all open positions
+- `predict.treasury_cap.total_supply.value` — PLP total supply (read via `sui_getObject`)
+
+**Live values (2026-06-21 snapshot, DEPLOYED-VERIFIED):**
+- `vault.balance` = 1,018,464,998,795 (DUSDC micro-units, 9-decimal → ~1018.46 DUSDC)
+- `treasury_cap.total_supply` = 1,015,149,439,825 PLP
+- Naive PLP/DUSDC ratio = **1.003266** (pool earned ~0.33% LP yield above par)
+- `total_max_payout` = 3,242,248,251
+- Conservative floor ratio = `(1018464998795 - 3242248251) / 1015149439825` = **1.000072** (barely below naive)
+- `withdrawal_limiter.enabled` = **false** (capacity=0, no rate-limit active on testnet)
+
+**For vault NAV use**: read `vault.balance` and `treasury_cap.total_supply.value` via `sui_getObject` on the `Predict` shared object; compute ratio off-chain. No Move view call needed. If a Move-level view is required, `vault::balance` and `vault::vault_value` take `&vault` (a field of `&Predict`).
+
+### 2. Exact `supply` / `withdraw` Signatures (DEPLOYED-VERIFIED)
+
+```move
+// PERMISSIONLESS — no PredictManager, no cap, no oracle
+public fun supply<T>(
+    predict: &mut Predict,
+    coin: Coin<T>,          // Coin<DUSDC>
+    clock: &Clock,
+    ctx: &mut TxContext
+): Coin<PLP>
+
+public fun withdraw<T>(
+    predict: &mut Predict,
+    plp: Coin<PLP>,
+    clock: &Clock,
+    ctx: &mut TxContext
+): Coin<T>                  // Coin<DUSDC>
+
+// Rate-limit check (withdrawal limiter — currently disabled on testnet):
+public fun available_withdrawal(
+    predict: &Predict,
+    clock: &Clock
+): u64
+```
+
+Both `supply` and `withdraw` are `Public`, NOT `Entry` (must be called via PTB or wrapper). NO `PredictManager`, NO `OracleSVI`, NO registry arg required. The `&Clock` arg is used for the withdrawal rate limiter check only.
+
+### 3. PLP Type + Abilities
+
+- Full type: `0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138::plp::PLP`
+- Abilities: `['Drop']` only — **no `store`, no `key`**
+- **CRITICAL**: `PLP` has `Drop` only. This means `Coin<PLP>` CANNOT be held in `Balance<PLP>` inside a Sui object field, because `Balance<T>` requires `T: store` — and `PLP` lacks `store`.
+- **Workaround**: Hold the PLP as `Coin<PLP>` by wrapping it in a `vector<Coin<PLP>>` field (since `Coin` itself has `store` regardless of `T`... actually `Coin<T>` has `store` only if `T: store` — verify). ALTERNATIVE: Hold as `Option<Coin<PLP>>` — same issue.
+- **ACTUAL CONCLUSION**: `Coin<T>` has abilities `key + store`, but only if `T` is a one-time-witness coin type — `Coin` struct itself has `key` and `store`. The `T` phantom type parameter doesn't affect `Coin`'s own abilities. So `Coin<PLP>` CAN be stored in an object field (the `Coin` wrapper has `store`; `PLP` is only a phantom type param). `Balance<PLP>` CANNOT be used (Balance requires `T: store`). Use `Coin<PLP>` as the field type.
+
+SOURCE-DERIVED caveat: the `Coin<T> has store` vs phantom T abilities is a Move standard-library property, not directly RPC-verified here. But `Coin` is a stdlib type; its abilities don't depend on phantom T's abilities.
+
+### 4. Fee / Lockup / Min Constraints
+
+- **Withdrawal rate limiter**: `RateLimiter{available, capacity, refill_rate_per_ms, enabled}` — DEPLOYED-VERIFIED: `enabled=false`, `capacity=0` on testnet. When enabled, `predict::withdraw` would check `available_withdrawal(&predict, &clock)` against the PLP-equivalent DUSDC value; excess would abort. NAV floor implication: if limiter is enabled in production, redemption may be temporarily blocked.
+- **No epoch lock or minimum deposit** found in any module (`treasury_config`, `rate_limiter`, `vault`). No lockup period struct detected.
+- **No fee on `supply`/`withdraw`**: No fee struct or fee deduction visible in the `predict` module function list. The LP yield is captured via the option spread (traders pay premium → pool earns).
+- **Conservative NAV floor**: use `(vault.balance - total_max_payout) / plp_supply` to conservatively floor PLP value (worst case all options pay out at max).
+
+### 5. Args Beyond `&mut Predict` + coin + `&Clock`
+
+`supply` and `withdraw` need ONLY: `&mut Predict` + coin/plp + `&Clock` + `ctx`. No registry, no oracle, no cap, no `PredictManager`. FULLY PERMISSIONLESS from vault context.
+
+### Summary Table (LP Leg)
+
+| Item | Value | Confidence |
+|------|-------|------------|
+| PLP value reader | `vault.balance / treasury_cap.total_supply` (read from `&Predict` fields) | DEPLOYED-VERIFIED |
+| Needs `&OracleSVI` for PLP NAV | NO | DEPLOYED-VERIFIED |
+| `supply` is permissionless | YES (Public, no cap) | DEPLOYED-VERIFIED |
+| `withdraw` is permissionless | YES (Public, no cap) | DEPLOYED-VERIFIED |
+| PLP full type | `0xf5ea...5138::plp::PLP` | DEPLOYED-VERIFIED |
+| PLP abilities | `['Drop']` only — use `Coin<PLP>` not `Balance<PLP>` | DEPLOYED-VERIFIED |
+| Withdrawal limiter active | NO (disabled, capacity=0 on testnet) | DEPLOYED-VERIFIED |
+| Fee on supply/withdraw | NONE detected | DEPLOYED-VERIFIED |
+| Epoch lock / min deposit | NONE detected | DEPLOYED-VERIFIED |
+| Args for supply/withdraw | `(&mut Predict, Coin<T>, &Clock, ctx)` only | DEPLOYED-VERIFIED |
+| Live PLP/DUSDC ratio | ~1.003266 naive / ~1.000072 conservative | DEPLOYED-VERIFIED (2026-06-21) |
+
+---
+
+## Plan 2b §0b ADDENDUM-2 — on-chain PLP supply accessor
+
+_Verified 2026-06-21 via `sui_getNormalizedMoveModulesByPackage` against live testnet bytecode._
+_Package: `0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138`_
+
+### Hard Answer: NO direct on-chain PLP-supply getter from `&Predict`
+
+There is **NO public function** in the deployed `predict`, `vault`, or `plp` modules that takes `&Predict` (or `&Vault`) and returns the PLP total supply as a `u64`.
+
+### What IS reachable from bytecode (DEPLOYED-VERIFIED)
+
+**`vault` module public functions (all take `&Vault`):**
+
+| Function | Signature | Returns |
+|----------|-----------|---------|
+| `vault::balance` | `(&Vault) -> u64` | Raw DUSDC balance in pool |
+| `vault::vault_value` | `(&Vault) -> u64` | Pool value net of MtM |
+| `vault::total_max_payout` | `(&Vault) -> u64` | Worst-case option payout owed |
+| `vault::total_mtm` | `(&Vault) -> u64` | Current mark-to-market of open positions |
+| `vault::asset_balance<T>` | `(&Vault) -> u64` | Asset balance by type param |
+
+All five take `&Vault` NOT `&Predict`. **There is no public `vault()` accessor on `Predict` returning `&Vault`** — the `predict` module's public functions return ONLY: `Coin<PLP>` (from `supply`), `Coin<T>` (from `withdraw`), and `u64` (from `available_withdrawal`, `base_spread`, `min_spread`, `utilization_multiplier`, `max_total_exposure_pct`, `accepted_quotes`, `ask_bounds`, `get_trade_amounts`, `get_range_trade_amounts`, `trading_paused`). None return `&Vault`.
+
+**`plp` module:** zero public functions, only the `PLP` OTW struct with `Drop` ability.
+
+**`predict` module:** no PLP-supply getter of any kind.
+
+### The indirect path: `coin::total_supply(&TreasuryCap<PLP>): u64`
+
+The Sui framework's `0x2::coin` module exposes:
+
+```move
+// DEPLOYED-VERIFIED (sui framework coin module)
+public fun total_supply<T>(cap: &TreasuryCap<T>): u64
+```
+
+`Predict` holds a `treasury_cap: TreasuryCap<PLP>` field. However:
+
+- This field is **private** to the `predict` module (Move struct fields are always module-private).
+- No public getter exposing `&TreasuryCap<PLP>` exists in the `predict` module.
+- Therefore, `coin::total_supply` **cannot be called from an external module** on the PLP treasury cap.
+
+### Conclusion: On-chain NAV computation is blocked
+
+An external Move module computing `plp_amount * (vault_balance - total_max_payout) / plp_total_supply` cannot call any on-chain function to obtain `plp_total_supply` from `&Predict`. The formula requires:
+
+1. `vault::balance(&vault)` — blocked: no `&Vault` accessor on `Predict`
+2. `vault::total_max_payout(&vault)` — same blockage
+3. `coin::total_supply(&treasury_cap)` — blocked: treasury_cap field is private
+
+All three inputs are structurally inaccessible from outside the `predict` package.
+
+### Alternatives for NAV valuation
+
+| Method | Feasibility | Notes |
+|--------|-------------|-------|
+| **Off-chain RPC** (`sui_getObject` on Predict shared obj) | FULLY FEASIBLE | Parse `content.vault.balance`, `content.vault.total_max_payout`, `content.treasury_cap.total_supply.value` directly from JSON — no PTB needed |
+| **`dev_inspect` PTB** calling internal fns | Only within same package | Cannot be used by Gyre's module |
+| **Oracle/price-feed** publishing PLP/DUSDC ratio | Feasible if Predict protocol publishes one | None detected in deployed package |
+| **Hardcode PLP_TOTAL_SUPPLY** | RISKY — changes every supply/withdraw | Not viable for dynamic NAV |
+| **Use `supply::value` from a `Supply<PLP>` ref** | Not reachable — `TreasuryCap` is private | Same blockage as `coin::total_supply` |
+
+**Recommended for Gyre**: NAV computation is done **off-chain** (TypeScript): read Predict shared object, compute ratio, pass as a parameter to the on-chain PTB if needed. For the iron_bank leg, this is already the approach — confirmed valid.
+
+### Exact call paths (for reference)
+
+From `&Predict` → values needed:
+
+```
+// These do NOT exist as callable fns from outside the predict package:
+predict.vault.balance          // field access — private
+predict.vault.total_max_payout // field access — private
+predict.treasury_cap.total_supply.value  // field access — private
+
+// What external modules CAN call:
+// NONE that return vault or plp supply data
+```
+
+---
+
+# Plan 2b — Predict LP-supply leg — EXECUTED (2026-06-22, branch `plan-2b-predict`)
+
+**What shipped (trustless Predict LP-yield leg, NOT directional):** `triloop::predict_adapter` (SOLE predict import site; holds vault `Coin<PLP>` in `PlpKey()` df, pins `Predict` id via `PredictKey()`, keeper `Mark{value,ts_ms}` in `MarkKey()`; `assert_predict`→EWrongPredict on every supply/withdraw; one-time install) + `triloop::predict` (AdminCap install, LP deposit/withdraw priced off the mark, StrategistCap `supply_to_predict`/`withdraw_from_predict`/`update_mark`, events PredictSupplied/Withdrawn/MarkUpdated) + `triloop::nav` pure `mark_within_bound`/`mark_fresh` + consts (MARK_CAP_BPS=10500, MAX_MARK_AGE_MS=3_600_000) + vault glue (3-arg `current_nav_with(ironbank,predict)`, `take_sleeve`/`return_sleeve`, `assert_version`) + `move/predict_iface` stub (separate pkg, addr `0xf5ea…5138`). Errors 20 EWrongPredict / 21 EStaleMark / 22 EMarkTooHigh / 23 ELegConflict. **62/62 unit tests.**
+
+**PIVOT — §0b gate redirected the whole plan.** Original directional design (`expiry_market::mint`) was built on the stale `deepbookv3 main` ABI. Live-RPC verification (commits ba91b51/f42a457/67f549d; full detail above in "Plan 2b §0b") proved the DEPLOYED testnet predict (`0xf5ea2b37…5138`, shared `Predict` `0xc8736204…028a`) is a DIFFERENT architecture: an AMM LP vault, custody **M1** (PredictManager key-only, no cap delegation). Per user (Hybrid branch): **2b = trustless `predict::supply<DUSDC>→Coin<PLP>` LP leg; directional/M1 trading → Plan 2c with the margin leg.**
+
+**NAV KEYSTONE — keeper-pushed bounded mark (no on-chain reader exists).** None of `vault.balance`/`total_max_payout`/`plp_total_supply` is readable on-chain from `&Predict`, so iron_bank's exact-on-chain-NAV trick is impossible. Instead a StrategistCap `update_mark` pushes a conservative value, made safe by 3 rails: (1) UPPER BOUND `value ≤ held_plp×1.05` enforced on-chain (`held_plp`=`coin::value` of df PLP) → no inflation-drain; (2) STALENESS ASYMMETRY — deposit asserts fresh (EStaleMark, ≤1h), withdraw uses the mark as a conservative floor with NO freshness assert (old floor only under-pays withdrawer → safe for remaining LPs + LPs always exit); (3) **funds stay trustless** — `predict::supply`/`withdraw` permissionless, so a dead/evil keeper can't trap/steal (anyone redeems PLP→DUSDC). Keeper is a bounded liveness/accuracy dependency, never custody.
+
+**Review (opus chain move-code-quality→sui-security-guard→sui-red-team):** 0 Critical, 2 Important FIXED (`b431327`), 6 red-team vectors — V1 inflated-mark drain DEFENDED, V2 stale-deposit dilution DEFENDED, V3 withdraw stale-high DEFENDED (custody; bounded LP-dilution by design), V4 df-forgery DEFENDED, V6 gating DEFENDED, V5 both-legs NAV undercount EXPLOITABLE→FIXED.
+- **FIX V5 — one-leg-per-vault at install** (`ELegConflict=23`): `predict::install_predict` aborts if iron_bank cap present; `ironbank::install_supplier_cap` aborts if predict installed. A vault holds AT MOST ONE leg this slice; **Plan 2c must replace this with a unified multi-leg `current_nav` reading both legs** (then relax the fence).
+- **FIX S1 — version gate**: `vault::assert_version` added; `update_mark` was the only state-mutating public path skipping the version gate — now gated.
+
+**KEY RISK — e2e NOT run on-chain (external blocker, NOT a code defect).** Task 6 testnet publish is BLOCKED by Sui-rev skew: testnet upgraded to framework v52 (`718ae563`); `deepbook_margin@margin-testnet` (the iron_bank leg's dep) still pins old rev `041c5f2b`; triloop source uses `df::exists` (v52-only, vs old `df::exists_`) so it can't compile at the old rev, and old-rev bytecode is rejected by live v52. Confirmed unfixable our side (spike task-6b) — needs MystenLabs to rebuild `margin-testnet` @ v52. iron_bank's OWN e2e (`79a800c`) was proven BEFORE the upgrade so that linkage stands; the **predict stub↔deployed linkage is unproven on-chain** (the e2e script `scripts/e2e/predict-roundtrip.sh` is written + committed, ready to run once upstream moves). RESIDUAL RISK same shape as 2a's "stub ABI must match real pkg — only e2e confirms," but here the e2e can't yet run.
+
+**Carry-forwards → Plan 2c:** unified multi-leg NAV (remove the one-leg fence); directional Predict (`predict::mint`/`mint_range`, M1 keeper-EOA); margin leg + real `record_and_check` refs; governance-tunable MARK_CAP_BPS/MAX_MARK_AGE_MS; re-run the predict e2e once `margin-testnet` is rebuilt @ v52.

@@ -7,6 +7,8 @@ use sui::clock::Clock;
 use sui::coin::{Self, Coin};
 use sui::event;
 use triloop::ironbank_adapter as adapter;
+use triloop::predict_adapter;
+use triloop::errors;
 use triloop::share::SHARE;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use deepbook_margin::margin_pool::MarginPool;
@@ -23,6 +25,7 @@ public fun install_supplier_cap<Q, S>(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
+    assert!(!predict_adapter::is_installed(vault::uid(vault)), errors::leg_conflict());
     adapter::install_cap(vault::uid_mut(vault), pool, registry, clock, ctx);
 }
 
@@ -35,7 +38,7 @@ public fun deposit<Q, S>(
     ctx: &mut TxContext,
 ): Coin<SHARE> {
     let value = read_value(vault, pool, clock);
-    vault::deposit(vault, payment, value, ctx)
+    vault::deposit(vault, payment, value, 0, ctx)
 }
 
 public fun withdraw<Q, S>(
@@ -46,7 +49,7 @@ public fun withdraw<Q, S>(
     ctx: &mut TxContext,
 ): Coin<Q> {
     let value = read_value(vault, pool, clock);
-    vault::withdraw(vault, shares, value, ctx)
+    vault::withdraw(vault, shares, value, 0, ctx)
 }
 
 /// Exact value via the adapter, or 0 before install (so deposit works pre-iron_bank).

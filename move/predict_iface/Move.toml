@@ -1,0 +1,26 @@
+# Interface ("header") package for the on-chain predict package.
+#
+# WHY a stub instead of the real git dep: the predict package's own test sources are
+# test-broken (similar to the deepbook_margin situation), so pulling the real git dep
+# breaks `sui move test` for the whole graph. This stub declares ONLY the types +
+# signatures the predict_adapter calls — no tests pulled — so `sui move test` stays green.
+#
+# Linking: Move bytecode references external types by (address, module, name) handle and
+# external functions by signature, NOT by field layout or function body. The `abort 0`
+# bodies never run on-chain; at runtime the REAL package at `published-at` executes.
+# Abilities + phantom + generic arity MUST match the real types exactly (verified against
+# on-chain predict pkg, move-notes "Plan 2b §0b").
+#
+# This is a SEPARATE package (not merged into margin_iface/deepbook_margin) so that
+# swapping either dep to its real git dep is independent and doesn't break the other stub.
+#
+# Addresses (move-notes Plan 2b §0b, live testnet):
+#   predict (type identity / original pkg) = 0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138
+#   published-at = same (no upgrade yet observed)
+[package]
+name = "predict"
+edition = "2024.beta"
+published-at = "0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138"
+
+[addresses]
+predict = "0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138"

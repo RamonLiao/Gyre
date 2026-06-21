@@ -49,3 +49,21 @@ fun prop_no_drain_single_lp(amount: u64) {
     let out = nav::assets_for_withdraw(shares, total, nav_val);
     assert!(out <= amt, 0); // never get back more than put in
 }
+
+#[test]
+fun mark_bound_allows_up_to_cap() {
+    // 1.05x of 1_000_000 = 1_050_000 is the ceiling
+    assert!(nav::mark_within_bound(1_000_000, 1_000_000), 0);   // 1.0x ok
+    assert!(nav::mark_within_bound(1_050_000, 1_000_000), 1);   // exactly 1.05x ok
+    assert!(!nav::mark_within_bound(1_050_001, 1_000_000), 2);  // above cap rejected
+    assert!(nav::mark_within_bound(0, 0), 3);                   // nothing held, 0 ok
+    assert!(!nav::mark_within_bound(1, 0), 4);                  // nothing held, >0 rejected
+}
+
+#[test]
+fun mark_freshness_boundary() {
+    assert!(nav::mark_fresh(1_000, 1_000), 0);                       // same ts
+    assert!(nav::mark_fresh(1_000, 1_000 + nav::max_mark_age_ms()), 1); // exactly max age
+    assert!(!nav::mark_fresh(1_000, 1_001 + nav::max_mark_age_ms()), 2); // over max age
+    assert!(!nav::mark_fresh(2_000, 1_000), 3);                      // now < ts (skew)
+}
