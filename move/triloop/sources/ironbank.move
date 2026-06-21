@@ -14,14 +14,16 @@ use deepbook_margin::margin_registry::MarginRegistry;
 
 /// Admin one-time cap install. Delegates the one-time assert to the adapter
 /// (ECapAlreadyInstalled). `Q` must equal the pool coin (DBUSDC) at the call site.
+/// Pins the pool object ID so every subsequent read/supply/withdraw is bound to it.
 public fun install_supplier_cap<Q, S>(
     _: &AdminCap,
     vault: &mut Vault<Q, S>,
+    pool: &MarginPool<Q>,
     registry: &MarginRegistry,
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    adapter::install_cap(vault::uid_mut(vault), registry, clock, ctx);
+    adapter::install_cap(vault::uid_mut(vault), pool, registry, clock, ctx);
 }
 
 /// Read exact iron_bank value (0 if no cap yet), then price the deposit off it.

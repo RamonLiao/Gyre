@@ -18,6 +18,7 @@ const EWrongVersion: u64 = 15;
 const ECapAlreadyInstalled: u64 = 16;
 const EAlreadySettled: u64 = 17;
 const ENoSupplierCap: u64 = 18;
+const EWrongPool: u64 = 19;
 
 public fun wrong_state(): u64 { EWrongState }
 public fun leverage_exceeded(): u64 { ELeverageExceeded }
@@ -37,3 +38,4 @@ public fun wrong_version(): u64 { EWrongVersion }
 public fun cap_already_installed(): u64 { ECapAlreadyInstalled }
 public fun already_settled(): u64 { EAlreadySettled }
 public fun no_supplier_cap(): u64 { ENoSupplierCap }
+public fun wrong_pool(): u64 { EWrongPool }
