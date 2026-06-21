@@ -9,6 +9,12 @@ edition = "2024.beta"
 # The stub declares only the margin_pool/margin_registry types + signatures the adapter
 # calls, pinned to the real testnet addresses; published bytecode links to the real
 # upgraded package at runtime. See move/margin_iface/Move.toml + move-notes Plan 2a Task 0.
+#
+# PUBLISH NOTE (2026-06-21): Neither stub-only nor real-git-dep works for testnet publish
+# as of this date — see .superpowers/sdd/task-6-predict-roundtrip-report.md for details.
+# Stub-only → PublishUpgradeMissingDependency (transitive dep closure missing).
+# Real git dep (margin-testnet) → PublishUpgradeDependencyDowngrade (Sui fw version mismatch;
+# testnet upgraded to Sui v52/stdlib v25 after 2a green run; margin-testnet pins old rev).
 deepbook_margin = { local = "../margin_iface" }
 # Interface ("header") stub for the on-chain predict AMM LP vault. Same rationale as
 # deepbook_margin above: test-broken real dep; stub declares only supply/withdraw + PLP
