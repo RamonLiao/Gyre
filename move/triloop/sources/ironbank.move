@@ -4,10 +4,11 @@
 module triloop::ironbank;
 
 use sui::clock::Clock;
-use sui::coin::Coin;
+use sui::coin::{Self, Coin};
+use sui::event;
 use triloop::ironbank_adapter as adapter;
 use triloop::share::SHARE;
-use triloop::vault::{Self, Vault, AdminCap};
+use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use deepbook_margin::margin_pool::MarginPool;
 use deepbook_margin::margin_registry::MarginRegistry;
 
@@ -56,13 +57,6 @@ fun read_value<Q, S>(vault: &Vault<Q, S>, pool: &MarginPool<Q>, clock: &Clock): 
 }
 
 // ── StrategistCap rebalance ──────────────────────────────────────────────────
-
-use sui::balance;
-use sui::coin;
-use sui::event;
-use sui::object;
-use triloop::vault::StrategistCap;
-use std::option::Option;
 
 public struct SupplyExecuted has copy, drop {
     vault_id: ID,
