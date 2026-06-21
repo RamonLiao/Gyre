@@ -141,3 +141,29 @@ Pre-`writing-plans` Task 0. Verified against **live testnet RPC** (sui 1.73.1) �
 **Next Steps / TODO:**
 - Proceed to implementation of Plan 2 (wiring up the actual `deepbook_margin`, `iron_bank`, and `predict` modules in Move and the client-side TS SDK).
 
+
+---
+
+## 2026-06-21 — Plan 2a EXECUTED: iron_bank leg (subagent-driven, Tasks 0-7 done)
+
+**Status:** Code COMPLETE + fully reviewed = READY TO MERGE (final red-team verdict). Branch `plan-2a-ironbank` (base `8b6afb3`). **Build green, 57/57 unit tests.** Remaining: Task 8 (testnet e2e — the ONLY real stub-ABI/linking check, not yet run) + Task 9 finish/merge.
+
+### What shipped
+- **`triloop::ironbank_adapter`** — SOLE import site for the external margin pkg. Stores `SupplierCap` in a `CapKey()` dynamic field on the vault UID; pins the pool object id in a `PoolKey()` df. Fns (all `public(package)`, none `entry`): `install_cap<T>`, `has_cap`, `assert_pool<T>` (private), `supply_value<T>`, `supply<T>`, `withdraw<T>`. NOT Move-unit-testable (external types) → build + e2e only.
+- **`triloop::ironbank`** — public business layer: `install_supplier_cap<Q,S>(&AdminCap, vault, pool, registry, clock, ctx)` (one-time, pool-pinning); public LP `deposit`/`withdraw` reading EXACT iron_bank value (0 pre-install) via adapter, forwarding to vault pricing; StrategistCap-gated `supply_to_pool`/`withdraw_from_pool` (Idle-only, `assert_rebalanceable` first) emitting `SupplyExecuted`/`WithdrawExecuted {vault_id, amount, supply_value_after, epoch}`.
+- **`triloop::vault`** — dep-free glue: `current_nav_with(v, ironbank_value)`; `deposit`/`withdraw` now `public(package)` taking injected `ironbank_value: u64`; `take_idle`/`return_idle`/`assert_rebalanceable`/`uid`/`uid_mut`.
+- **`triloop::errors`** — added `ECapAlreadyInstalled=16`, `ENoSupplierCap=18`, `EWrongPool=19`.
+
+### KEY DECISION — margin dep = LOCAL INTERFACE STUB (`move/margin_iface`), not the git dep
+`deepbook_margin@margin-testnet` (`git`, SHA `012346589506b773343c9b1a09664ca23464e607`) `sui move build`s fine BUT its own `tests/helper/*.move` call `pyth::price_info::new_price_info_object_for_test`, absent from the Pyth rev it pins (`sui-contract-testnet`) → `sui move test` cannot compile the dep graph. Pyth override is a package-identity catch-22 (pro-compatible rev is named `PythProCompatible`, base is `pyth`; capital `Pyth` = fatal rename note, lowercase `pyth` = "address defined more than once", `override=true` doesn't fix). **Resolution (user-approved):** a local stub package named `deepbook_margin` declaring ONLY the 4 used signatures + `MarginPool<phantom Asset> key,store` / `SupplierCap key,store` / `MarginRegistry key`, pinned `published-at=0xd6a42f4d`, addr `deepbook_margin=0xb8620c24`. Move links external types by (addr,module,name) handle + fns by signature, not body/layout → `abort 0` bodies never run on-chain; the real upgraded pkg executes at runtime. **CONSEQUENCE: the stub ABI must match the deployed pkg exactly; only the Task 8 testnet e2e can confirm linking. Do NOT claim integration coverage until e2e passes (Rule 12).**
+
+### Final red-team review (opus, move-code-quality→sui-security-guard→sui-red-team)
+READY TO MERGE. 6 vectors DEFENDED. **1 Important finding FIXED** (`f767d98`): caller-supplied `&MarginPool<Q>` was unpinned → a different type-correct DBUSDC pool yields `user_supply_amount`=0 → NAV under-report → LP dilution. Now `install` pins `object::id(pool)` and `assert_pool` aborts `EWrongPool` on every read/supply/withdraw.
+
+### Verified testnet IDs (re-pin before on-chain wiring — testnet redeploys)
+margin pkg `0xd6a42f4d…` (published-at), original `0xb8620c24…`, MarginRegistry `0x48d7640d…` (iv 678163281), MarginPool<DBUSDC> `0xf08568da…` (iv 685174154), DBUSDC `0xf7152c05…::DBUSDC::DBUSDC`.
+
+### Carry-forwards
+- **Closed:** 1b CF-1 (generics → DBUSDC instantiation at call site), 1b CF-2 (cap now df-stored), 1 CF-2 *partial* (iron_bank NAV position-derived & exact).
+- **Still open (2b/2c/P3):** margin leg (2c), Predict leg + floor + deposit-direction analysis (2b), 1c CF-1 (epoch bump — `epoch_mismatch` still inert), CF-3 (real `&MarginManager`/`&PredictPosition` in `record_and_check`), CF-4 (`&Clock` staleness window on the loop), CF-5 (limit bounds-validation).
+- **New accepted-risk (this slice):** LP `withdraw` splits idle only (no auto-unwind — large exit aborts if idle<payout); pool `withdraw` may abort on low pool liquidity; `uid_mut` is `public(package)` → future same-package modules must not attach colliding df (discipline note for 2b/2c).
