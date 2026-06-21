@@ -10,6 +10,10 @@ edition = "2024.beta"
 # calls, pinned to the real testnet addresses; published bytecode links to the real
 # upgraded package at runtime. See move/margin_iface/Move.toml + move-notes Plan 2a Task 0.
 deepbook_margin = { local = "../margin_iface" }
+# Interface ("header") stub for the on-chain predict AMM LP vault. Same rationale as
+# deepbook_margin above: test-broken real dep; stub declares only supply/withdraw + PLP
+# types; published bytecode links to real pkg at runtime. See move/predict_iface/Move.toml.
+predict = { local = "../predict_iface" }
 
 [addresses]
 triloop = "0x0"
