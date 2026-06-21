@@ -54,3 +54,67 @@ fun read_value<Q, S>(vault: &Vault<Q, S>, pool: &MarginPool<Q>, clock: &Clock): 
         0
     }
 }
+
+// ── StrategistCap rebalance ──────────────────────────────────────────────────
+
+use sui::balance;
+use sui::coin;
+use sui::event;
+use sui::object;
+use triloop::vault::StrategistCap;
+use std::option::Option;
+
+public struct SupplyExecuted has copy, drop {
+    vault_id: ID,
+    amount: u64,
+    supply_value_after: u64,
+    epoch: u64,
+}
+
+public struct WithdrawExecuted has copy, drop {
+    vault_id: ID,
+    amount: u64,
+    supply_value_after: u64,
+    epoch: u64,
+}
+
+/// StrategistCap-gated. Idle-only rebalance: move `amount` idle DBUSDC into the
+/// pool. Does NOT touch LoopPosition/InLoop (that is the 2c margin loop).
+public fun supply_to_pool<Q, S>(
+    _: &StrategistCap,
+    vault: &mut Vault<Q, S>,
+    pool: &mut MarginPool<Q>,
+    registry: &MarginRegistry,
+    amount: u64,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    vault::assert_rebalanceable(vault);
+    let vault_id = object::id(vault);
+    let epoch = vault::epoch(vault);
+    let funds = vault::take_idle(vault, amount);              // aborts if amount > idle
+    let c = coin::from_balance(funds, ctx);
+    adapter::supply(vault::uid(vault), pool, registry, c, clock);
+    let value_after = adapter::supply_value(vault::uid(vault), pool, clock);
+    event::emit(SupplyExecuted { vault_id, amount, supply_value_after: value_after, epoch });
+}
+
+/// StrategistCap-gated. Pull `amount` (None = all) from the pool back to idle.
+public fun withdraw_from_pool<Q, S>(
+    _: &StrategistCap,
+    vault: &mut Vault<Q, S>,
+    pool: &mut MarginPool<Q>,
+    registry: &MarginRegistry,
+    amount: Option<u64>,
+    clock: &Clock,
+    ctx: &mut TxContext,
+) {
+    vault::assert_rebalanceable(vault);
+    let vault_id = object::id(vault);
+    let epoch = vault::epoch(vault);
+    let c = adapter::withdraw(vault::uid(vault), pool, registry, amount, clock, ctx);
+    let got = coin::value(&c);
+    vault::return_idle(vault, coin::into_balance(c));
+    let value_after = adapter::supply_value(vault::uid(vault), pool, clock);
+    event::emit(WithdrawExecuted { vault_id, amount: got, supply_value_after: value_after, epoch });
+}
