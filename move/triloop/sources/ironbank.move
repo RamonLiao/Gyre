@@ -7,6 +7,8 @@ use sui::clock::Clock;
 use sui::coin::{Self, Coin};
 use sui::event;
 use triloop::ironbank_adapter as adapter;
+use triloop::predict_adapter;
+use triloop::errors;
 use triloop::share::SHARE;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use deepbook_margin::margin_pool::MarginPool;
@@ -23,6 +25,7 @@ public fun install_supplier_cap<Q, S>(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
+    assert!(!predict_adapter::is_installed(vault::uid(vault)), errors::leg_conflict());
     adapter::install_cap(vault::uid_mut(vault), pool, registry, clock, ctx);
 }
 

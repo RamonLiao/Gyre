@@ -227,6 +227,19 @@ fun roundtrip_never_profits_lp() {
     sc.end();
 }
 
+#[test, expected_failure(abort_code = 15, location = triloop::vault)] // EWrongVersion
+fun assert_version_rejects_stale() {
+    let admin = @0xA;
+    let mut sc = ts::begin(admin);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    sc.next_tx(admin);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    vault::set_version_for_testing(&mut v, 0); // stale
+    vault::assert_version(&v); // must abort EWrongVersion=15
+    ts::return_shared(v);
+    sc.end();
+}
+
 #[random_test]
 fun prop_total_shares_tracks_supply(a: u64, b: u64) {
     // Bound inputs: avoid u128 overflow in share math, ensure > DEAD_SHARES.

@@ -109,6 +109,11 @@ public(package) fun return_idle<Quote, Sleeve>(
     balance::join(&mut vault.idle, funds);
 }
 
+/// Version gate for any state-mutating path that doesn't already check the version.
+public(package) fun assert_version<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>) {
+    assert!(vault.version == VERSION, errors::wrong_version());
+}
+
 /// Precondition for an iron_bank rebalance: same checks as start_loop but no state flip.
 public(package) fun assert_rebalanceable<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>) {
     assert!(vault.version == VERSION, errors::wrong_version());

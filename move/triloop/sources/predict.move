@@ -10,6 +10,7 @@ use sui::event;
 use triloop::nav;
 use triloop::predict_adapter as adapter;
 use triloop::errors;
+use triloop::ironbank_adapter;
 use triloop::share::SHARE;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use predict::predict::Predict;
@@ -19,6 +20,7 @@ public struct PredictWithdrawn has copy, drop { vault_id: ID, payout: u64, held_
 public struct MarkUpdated has copy, drop { vault_id: ID, value: u64, ts_ms: u64, epoch: u64 }
 
 public fun install_predict<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>, predict: &Predict) {
+    assert!(!ironbank_adapter::has_cap(vault::uid(vault)), errors::leg_conflict());
     adapter::install(vault::uid_mut(vault), predict);
 }
 
@@ -36,6 +38,7 @@ public fun deposit<Q, S>(
 public fun withdraw<Q, S>(
     vault: &mut Vault<Q, S>, shares: Coin<SHARE>, clock: &Clock, ctx: &mut TxContext,
 ): Coin<Q> {
+    let _ = clock;
     let (value, _ts) = adapter::read_mark(vault::uid(vault));
     vault::withdraw(vault, shares, 0, value, ctx)
 }
@@ -81,6 +84,7 @@ public fun withdraw_from_predict<Q, S>(
 public fun update_mark<Q, S>(
     _: &StrategistCap, vault: &mut Vault<Q, S>, value: u64, clock: &Clock,
 ) {
+    vault::assert_version(vault);
     let vault_id = object::id(vault);
     let epoch = vault::epoch(vault);
     let ts = clock.timestamp_ms();

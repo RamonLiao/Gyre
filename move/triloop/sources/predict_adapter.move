@@ -28,6 +28,8 @@ fun assert_predict(vault_uid: &UID, predict: &Predict) {
     assert!(object::id(predict) == pinned, errors::wrong_predict());
 }
 
+public(package) fun is_installed(vault_uid: &UID): bool { df::exists(vault_uid, PredictKey()) }
+
 public(package) fun has_plp(vault_uid: &UID): bool { df::exists(vault_uid, PlpKey()) }
 
 public(package) fun held_plp(vault_uid: &UID): u64 {
@@ -54,8 +56,8 @@ public(package) fun withdraw<S>(
 ): Coin<S> {
     assert_predict(vault_uid, predict_obj);
     let held: &mut Coin<PLP> = df::borrow_mut(vault_uid, PlpKey());
-    let to_redeem = if (option::is_some(&plp_amount)) {
-        coin::split(held, *option::borrow(&plp_amount), ctx)
+    let to_redeem = if (plp_amount.is_some()) {
+        coin::split(held, *plp_amount.borrow(), ctx)
     } else {
         let all = coin::value(held);
         coin::split(held, all, ctx)
