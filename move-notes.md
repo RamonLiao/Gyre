@@ -167,3 +167,22 @@ margin pkg `0xd6a42f4d…` (published-at), original `0xb8620c24…`, MarginRegis
 - **Closed:** 1b CF-1 (generics → DBUSDC instantiation at call site), 1b CF-2 (cap now df-stored), 1 CF-2 *partial* (iron_bank NAV position-derived & exact).
 - **Still open (2b/2c/P3):** margin leg (2c), Predict leg + floor + deposit-direction analysis (2b), 1c CF-1 (epoch bump — `epoch_mismatch` still inert), CF-3 (real `&MarginManager`/`&PredictPosition` in `record_and_check`), CF-4 (`&Clock` staleness window on the loop), CF-5 (limit bounds-validation).
 - **New accepted-risk (this slice):** LP `withdraw` splits idle only (no auto-unwind — large exit aborts if idle<payout); pool `withdraw` may abort on low pool liquidity; `uid_mut` is `public(package)` → future same-package modules must not attach colliding df (discipline note for 2b/2c).
+
+## 2026-06-21 — Plan 2a Task 8: testnet e2e round-trip PASSED ✅ (stub-ABI linking PROVEN against real deepbook_margin)
+
+**The interface-stub approach is validated end-to-end on testnet.** Published triloop built with the REAL `deepbook_margin` git dep (the stub can't supply the on-chain linkage closure → `PublishUpgradeMissingDependency`; published with `--skip-dependency-verification`). Every margin call fired the REAL package's events. Script: `scripts/e2e/ironbank-roundtrip.sh`. Coin-agnostic proof: used SUI→`MarginPool<SUI>` (no DBUSDC/DUSDC needed); same `mint_supplier_cap/supply/withdraw/user_supply_amount` entrypoints as DBUSDC.
+
+**Type-identity confirmed:** real on-chain `MarginPool<DBUSDC>` objType = `0xb8620c24…::margin_pool::MarginPool<…DBUSDC>` → defining pkg `0xb8620c24` == stub's named address. Stub references link to real types; fns resolve via published-at `0xd6a42f4d`.
+
+**Run IDs (testnet, 2026-06-21):** triloop PKG `0x63a79d379253694585d2aaf2eeb6c8b127cf4cf27212fb262023c632639b98b7`; Vault<SUI,DUSDC> `0x11179cc15031be532f7823bfe2cfcc23b3fe6c45e9f3b0941b78f35bee223150`; AdminCap `0xa1b5ce37cf66b48faa6f97ac0ed45257d10441ceb3c2f3980efb38f60791d027`; StrategistCap `0x81675fccaeb87a9166ccfee10f08d5c7536d9317a875dd18d2638e46bdbb66c0`; SupplierCap (in vault df) `0x47ca24f54016e34f0ca273ff9dc9c8e5f6722e5f69391cc3e57a96cbba6a36f3`; MarginPool<SUI> `0xcdbbe6a72e639b647296788e2e4b1cac5cea4246028ba388ba1332ff9a382eea`.
+
+**Steps verified:**
+1. ✅ install_supplier_cap → real `margin_pool::SupplierCapMinted`; cap stored in vault df, pool pinned.
+2. ✅ install again → ABORT in `ironbank_adapter::install_cap` code **16** (ECapAlreadyInstalled) — one-time guard holds on-chain.
+3. ✅ deposit 2 SUI pre-supply (value=0 branch).
+4. ✅ supply_to_pool 1 SUI → real `margin_pool::AssetSupplied` (shares 922188730) + our `SupplyExecuted{amount 1e9, supply_value_after 999999999, epoch 0}` — `adapter::supply_value` read exact value back from the real pool.
+5. ✅ deposit 1 SUI again → priced off EXACT NAV; dep2 shares = 999999911 (<1:1) confirms no dilution (real `user_supply_amount` included in NAV).
+6. ✅ withdraw_from_pool(None) → real `margin_pool::AssetWithdrawn{withdraw_amount 1000000388}` (+388 mist accrued LENDING INTEREST in ~50s) + our `WithdrawExecuted{amount 1000000388 = ACTUAL returned (validates actual-amount fix), supply_value_after 0}`.
+7. ✅ LP withdraw all → ~3 SUI back to LP; vault left with dead-share dust.
+
+**Conclusion:** stub ABI matches deployed pkg; exact-NAV anti-forgery + pool-pinning + one-time install + StrategistCap gating + actual-amount events all work on real chain; real iron_bank lending yield earned. **iron_bank leg DONE.** (Re-pin IDs before any future on-chain run; SUI pool is a stand-in — production target is `MarginPool<DBUSDC>` `0xf08568da…`.)
