@@ -2,6 +2,7 @@
 .claude/
 CLAUDE.md
 tasks/
+plan.md
 
 # Move build artifacts
 move/**/build/
