@@ -90,6 +90,37 @@ public(package) fun end_loop<Q, S>(v: &mut Vault<Q, S>) {
     v.state = VaultState::Idle;
 }
 
+/// Move `amount` out of idle for a rebalance into a protocol leg. `public(package)`:
+/// only triloop::ironbank (via the adapter) moves idle funds. Aborts if amount > idle
+/// (balance::split). Does NOT change state — the caller asserts rebalanceable first.
+public(package) fun take_idle<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    amount: u64,
+): Balance<Quote> {
+    balance::split(&mut vault.idle, amount)
+}
+
+/// Return funds withdrawn from a protocol leg back to idle.
+public(package) fun return_idle<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    funds: Balance<Quote>,
+) {
+    balance::join(&mut vault.idle, funds);
+}
+
+/// Precondition for an iron_bank rebalance: same checks as start_loop but no state flip.
+public(package) fun assert_rebalanceable<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>) {
+    assert!(vault.version == VERSION, errors::wrong_version());
+    assert!(!is_killed(vault), errors::kill_switch());
+    assert!(vault.state == VaultState::Idle, errors::wrong_state());
+}
+
+/// Dynamic-field anchor for adapter-managed external caps. `public(package)`:
+/// only triloop::ironbank_adapter attaches/reads the SupplierCap df, keeping that
+/// external type out of vault.move.
+public(package) fun uid<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>): &UID { &vault.id }
+public(package) fun uid_mut<Quote, Sleeve>(vault: &mut Vault<Quote, Sleeve>): &mut UID { &mut vault.id }
+
 /// Permissionless LP deposit. Prices off pre-deposit conservative NAV; first
 /// deposit locks DEAD_SHARES (anti-inflation bootstrap). Returns LP shares.
 public(package) fun deposit<Quote, Sleeve>(

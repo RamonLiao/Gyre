@@ -44,3 +44,43 @@ fun deposit_prices_off_ironbank_value_no_dilution() {
     ts::return_shared(v);
     sc.end();
 }
+
+#[test]
+fun idle_move_conserves_balance() {
+    let mut sc = ts::begin(@0xA);
+    let mut v = new_vault(&mut sc);
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
+    coin::burn_for_testing(s);
+    assert!(vault::idle_value(&v) == 10_000, 0);
+    let out = vault::take_idle(&mut v, 4_000);
+    assert!(sui::balance::value(&out) == 4_000, 1);
+    assert!(vault::idle_value(&v) == 6_000, 2);
+    vault::return_idle(&mut v, out);
+    assert!(vault::idle_value(&v) == 10_000, 3); // conserved
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+#[expected_failure(abort_code = 1)] // EWrongState — assert_rebalanceable rejects non-Idle
+fun rebalance_blocked_when_in_loop() {
+    let mut sc = ts::begin(@0xA);
+    let mut v = new_vault(&mut sc);
+    vault::start_loop(&mut v); // Idle -> InLoop (public(package), same package)
+    vault::assert_rebalanceable(&v); // must abort
+    abort 99
+}
+
+#[test]
+#[expected_failure(abort_code = 8)] // EKillSwitch — assert_rebalanceable rejects Killed
+fun rebalance_blocked_when_killed() {
+    let mut sc = ts::begin(@0xA);
+    let mut v = new_vault(&mut sc);
+    // need an AdminCap to kill; mint via create flow:
+    sc.next_tx(@0xA);
+    let admin = ts::take_from_address<vault::AdminCap>(&sc, @0xA);
+    vault::kill(&admin, &mut v);
+    vault::assert_rebalanceable(&v); // must abort
+    ts::return_to_address(@0xA, admin);
+    abort 99
+}
