@@ -1,122 +1,172 @@
-# TriLoop Predict Leg (Plan 2b) Implementation Plan
+# TriLoop Predict Leg (Plan 2b — LP-supply branch) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add the Predict protocol leg — open/settle a Predict range position as a `StrategistCap`-gated Idle rebalance over the vault's `sleeve: Balance<DUSDC>`, with an oracle-derived worst-case floor injected into NAV so LP deposit/withdraw stay fair any-state.
+**Goal:** Add a trustless Predict LP-supply leg — the vault supplies its DUSDC sleeve into the Predict AMM (`predict::supply<DUSDC>`), holds the returned `Coin<PLP>`, and prices LP deposit/withdraw off a keeper-pushed, bounded, conservative `predict_mark`.
 
-**Architecture:** Mirror the merged Plan 2a iron_bank playbook exactly — a `triloop::predict_adapter` as the SOLE import site for the external predict package, a `triloop::predict` business layer, a local interface stub in `move/margin_iface` so `sui move test` stays green, and a live-RPC §0b verification GATE before any code. The Predict-open path is a standalone Idle rebalance (NOT LoopPosition); margin leg + real `record_and_check` refs are Plan 2c.
+**Architecture:** Mirror the merged Plan 2a iron_bank leg — `triloop::predict_adapter` as the SOLE import site for the predict package, a `triloop::predict` business layer, a local stub in `move/margin_iface`, StrategistCap Idle rebalance. The §0b live-RPC gate (Task 0) is COMPLETE: deployed Predict is an AMM LP vault, custody is M1, and the position value has NO on-chain reader → NAV uses a keeper mark bounded on-chain by the held PLP amount. Directional/M1 trading + unified multi-leg NAV defer to Plan 2c.
 
-**Tech Stack:** Sui Move 2024 (sui 1.73.1, Protocol 126), `deepbook` predict package (testnet), dynamic-field cap custody, Pyth/MarketOracle freshness.
+**Tech Stack:** Sui Move 2024 (sui 1.73.1, Protocol 126), predict package (testnet `0xf5ea…5138`), dynamic-field state, no oracle/Pyth in the NAV path.
 
 ## Global Constraints
 
-- Move edition `2024.beta` (matches existing `move/triloop/Move.toml`); sui 1.73.1+.
-- Adapter fns `public(package)`, business fns `public`, **NEVER `entry`** (Protocol 124 potato rule + P126 entry-arg rule).
-- `#[expected_failure]` uses the **numeric-literal** form `abort_code = <N>` + a const-name comment (centralized-errors lesson, 2026-06-18) — NOT the qualified-path form.
-- External predict types appear ONLY in `predict_adapter.move` and the `margin_iface` stub — never in `vault.move`/`nav.move`/`predict.move` signatures beyond `&`-handles passed through.
-- The local stub keeps the unit-test loop green; **PUBLISH swaps to the real git dep** + `sui client publish --skip-dependency-verification` (same as 2a).
-- Run `sui move test` (full triloop suite) green before every commit that touches `move/triloop`.
-- Distinct error codes per distinct failure mode (Rule-9 lesson, 2026-06-20).
-- Spec: `docs/superpowers/specs/2026-06-21-triloop-predict-leg-design.md`. Verified API baseline: `docs/specs/2026-06-01-verified-protocol-api.md` (⚠️ `main`-branch; Task 0 output overrides it).
+- Move edition `2024.beta`; sui 1.73.1+.
+- Adapter fns `public(package)`, business fns `public`, **NEVER `entry`**.
+- `#[expected_failure]` uses the **numeric-literal** form `abort_code = <N>` + a const-name comment (lesson 2026-06-18).
+- External predict types appear ONLY in `predict_adapter.move` and the `margin_iface` stub.
+- Vault struct layout is **UNCHANGED** — all new state lives in dynamic fields on the vault UID (decision #7).
+- The local stub keeps `sui move test` green; **PUBLISH swaps to the real git dep** + `--skip-dependency-verification`.
+- Run `sui move test` (full triloop suite) green before every commit touching `move/triloop`.
+- Distinct error codes per distinct failure mode (lesson 2026-06-20).
+- Pinned facts (§0b): pkg `0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138`, `Predict` obj `0xc8736204d12f0a7277c86388a68bf8a194b0a14c5538ad13f22cbd8e2a38028a`, DUSDC `0xe95040085976bfd54a1a07225cd46c8a2b4e8e2b6732f140a0fc49850ba73e1a::dusdc::DUSDC`, PLP `0xf5ea…5138::plp::PLP`. `supply<T>(&mut Predict, Coin<T>, &Clock, ctx): Coin<PLP>`, `withdraw<T>(&mut Predict, Coin<PLP>, &Clock, ctx): Coin<T>`, both permissionless.
+- Constants: `MARK_CAP_BPS = 10_500`, `MAX_MARK_AGE_MS = 3_600_000`.
+- Spec: `docs/superpowers/specs/2026-06-21-triloop-predict-leg-design.md` (v2). §0b detail: `move-notes.md` "Plan 2b §0b".
 
 ---
 
-### Task 0: §0b BLOCKING verification gate (live RPC, NO code)
+### Task 0: §0b verification gate — COMPLETE
+
+Done (commits `ba91b51`, `f42a457`, `67f549d`). Custody verdict M1; LP-supply branch chosen; all signatures + the keeper-mark NAV decision pinned. No further action. (Detail: `.superpowers/sdd/task-0*-report.md`, `move-notes.md` "Plan 2b §0b".)
+
+---
+
+### Task 1: NAV safety math (pure, unit-tested)
 
 **Files:**
-- Modify: `move-notes.md` (append a "Plan 2b §0b" section)
+- Modify: `move/triloop/sources/nav.move`
+- Test: `move/triloop/tests/nav_tests.move` (existing nav test file; create if absent)
 
 **Interfaces:**
-- Consumes: nothing.
-- Produces: the pinned predict ABI + IDs that Tasks 2-5 reference — real `expiry_market::mint` / `redeem` signatures, the floor-reader fn/field, custody verdict (trustless vs M1), testnet package + shared-object IDs, DUSDC coin type, and whether the floor read needs `&PythSource` or only `MarketOracle` + `&Clock`.
+- Consumes: nothing new.
+- Produces: `nav::mark_within_bound(value: u64, held_plp: u64): bool`, `nav::mark_fresh(ts_ms: u64, now_ms: u64): bool`, and public const accessors `nav::mark_cap_bps(): u64`, `nav::max_mark_age_ms(): u64`.
 
-This task writes NO Move/TS code. It resolves the custody conflict and pins the real ABI before any layer is built. Use gRPC/GraphQL where practical (P126: JSON-RPC deactivates 2026-07-31), or `sui client` against testnet.
+- [ ] **Step 1: Write the failing tests.** Append to the nav test module:
 
-- [ ] **Step 1: Resolve the custody conflict.** On the deployed testnet predict package, verify whether `PredictTradeCap`/`DepositCap`/`WithdrawCap` (or whatever delegation caps exist) have `key + store`, and whether a `generate_proof_as_trader(cap)`-style path lets a non-owner drive `mint`/`redeem`. Inspect with `sui client object <pkg>` / decompile (`sui-decompile` skill) the `predict_manager` + `expiry_market` modules. Record the verdict: **TRUSTLESS** (vault holds caps) or **M1** (keeper-EOA owns manager, vault pins ID only).
+```move
+#[test]
+fun mark_bound_allows_up_to_cap() {
+    // 1.05x of 1_000_000 = 1_050_000 is the ceiling
+    assert!(nav::mark_within_bound(1_000_000, 1_000_000), 0);   // 1.0x ok
+    assert!(nav::mark_within_bound(1_050_000, 1_000_000), 1);   // exactly 1.05x ok
+    assert!(!nav::mark_within_bound(1_050_001, 1_000_000), 2);  // above cap rejected
+    assert!(nav::mark_within_bound(0, 0), 3);                   // nothing held, 0 ok
+    assert!(!nav::mark_within_bound(1, 0), 4);                  // nothing held, >0 rejected
+}
 
-- [ ] **Step 2: Pin signatures + IDs.** Capture the real, currently-deployed signatures for `expiry_market::mint`, `expiry_market::redeem` (note the settled-branch permissionless path), the `MarketOracle` / `ExpiryMarket` / `PredictManager` types, the predict package ID + shared-object IDs, and the DUSDC coin type. Note any divergence from `docs/specs/2026-06-01-verified-protocol-api.md`.
+#[test]
+fun mark_freshness_boundary() {
+    assert!(nav::mark_fresh(1_000, 1_000), 0);                       // same ts
+    assert!(nav::mark_fresh(1_000, 1_000 + nav::max_mark_age_ms()), 1); // exactly max age
+    assert!(!nav::mark_fresh(1_000, 1_001 + nav::max_mark_age_ms()), 2); // over max age
+    assert!(!nav::mark_fresh(2_000, 1_000), 3);                      // now < ts (skew)
+}
+```
 
-- [ ] **Step 3: Confirm the floor reader (A-1/A-5).** Identify which on-chain fn/field yields the worst-case redeemable value for an open `order_id` (`strike_exposure`, `MarketOracle` price, `allocated_capital`, or a position record). Confirm whether it requires a live `&PythSource` (+ Pyth freshness) or only `MarketOracle`'s stored price + its timestamp for the `EOracleStale` check. If no direct reader exists, write the floor formula (strikes + oracle) and confirm each input is on-chain readable.
+- [ ] **Step 2: Run to verify they fail.**
 
-- [ ] **Step 4: Write the §0b section to `move-notes.md`** with all of the above, headlined by the custody verdict and any signature corrections vs the spec.
+Run: `cd move/triloop && sui move test mark_`
+Expected: FAIL — `mark_within_bound` / `mark_fresh` undefined.
 
-- [ ] **Step 5: GATE decision.** If the cap-proof model is ABSENT (custody falls back to M1), STOP and surface to the user as a design-branch decision (M1 conflicts with iron_bank's trustless model) before proceeding. If TRUSTLESS confirmed, proceed to Task 1. Either way, commit:
+- [ ] **Step 3: Implement in `nav.move`.**
+
+```move
+const MARK_CAP_BPS: u64 = 10_500;        // 1.05x of held PLP face
+const MAX_MARK_AGE_MS: u64 = 3_600_000;  // 1h
+
+public fun mark_cap_bps(): u64 { MARK_CAP_BPS }
+public fun max_mark_age_ms(): u64 { MAX_MARK_AGE_MS }
+
+/// Upper bound on a keeper-pushed predict mark: must not exceed held_plp * 1.05.
+/// held_plp is on-chain, so this caps keeper NAV inflation (drain defense).
+public fun mark_within_bound(value: u64, held_plp: u64): bool {
+    (value as u128) <= (held_plp as u128) * (MARK_CAP_BPS as u128) / 10_000
+}
+
+/// A mark is fresh iff now is at/after ts and within MAX_MARK_AGE_MS.
+public fun mark_fresh(ts_ms: u64, now_ms: u64): bool {
+    now_ms >= ts_ms && now_ms - ts_ms <= MAX_MARK_AGE_MS
+}
+```
+
+- [ ] **Step 4: Run to verify they pass.**
+
+Run: `cd move/triloop && sui move test mark_`
+Expected: PASS (both).
+
+- [ ] **Step 5: Run full suite, then commit.**
+
+Run: `cd move/triloop && sui move test`
+Expected: PASS (57 prior + 2 new).
 
 ```bash
-git add move-notes.md
-git commit -m "docs(triloop): Plan 2b Task 0 — §0b live-RPC verification (custody verdict + pinned predict ABI/IDs)"
+git add move/triloop/sources/nav.move move/triloop/tests/
+git commit -m "feat(triloop): nav mark-bound + mark-freshness pure safety math (Plan 2b Task 1)"
 ```
 
 ---
 
-### Task 1: Vault NAV threading + sleeve movement (pure, unit-tested)
+### Task 2: Vault NAV threading + sleeve movement (pure, unit-tested)
 
 **Files:**
-- Modify: `move/triloop/sources/vault.move`
-- Test: `move/triloop/tests/vault_tests.move` (or the existing vault test file)
+- Modify: `move/triloop/sources/vault.move`, `move/triloop/sources/ironbank.move`
+- Test: the existing vault test file
 
 **Interfaces:**
-- Consumes: existing `nav::live_nav(idle, ironbank_value, payoff_floor, predict_dusdc, margin_debt)` (the `payoff_floor` slot already exists), existing `take_idle`/`return_idle`.
+- Consumes: `nav::live_nav(idle, ironbank_value, payoff_floor, predict_dusdc, margin_debt)` (the `predict_dusdc` slot already exists), `take_idle`/`return_idle`.
 - Produces:
-  - `public(package) fun current_nav_with<Q,S>(vault, ironbank_value: u64, predict_floor: u64): u128`
+  - `public(package) fun current_nav_with<Q,S>(vault, ironbank_value: u64, predict_value: u64): u128`
   - `public(package) fun take_sleeve<Q,S>(vault, amount: u64): Balance<S>`
   - `public(package) fun return_sleeve<Q,S>(vault, funds: Balance<S>)`
-  - `deposit`/`withdraw` gain a `predict_floor: u64` param after `ironbank_value`.
+  - `deposit`/`withdraw` gain a `predict_value: u64` param after `ironbank_value`.
 
-- [ ] **Step 1: Write the failing tests.** Append to the vault test module:
+- [ ] **Step 1: Write the failing tests.** Append to the vault test module (use existing helpers; match their real names):
 
 ```move
 #[test]
-fun nav_includes_predict_floor() {
+fun nav_includes_predict_value() {
     let mut ctx = tx_context::dummy();
-    let mut v = new_test_vault(&mut ctx);          // existing helper
-    fund_idle(&mut v, 1_000_000, &mut ctx);        // existing helper: 1.0 DBUSDC idle
-    // idle 1_000_000 + ironbank 0 + predict_floor 250_000 = 1_250_000
+    let mut v = new_test_vault(&mut ctx);
+    fund_idle(&mut v, 1_000_000, &mut ctx);
+    // idle 1_000_000 + ironbank 0 + predict 250_000 = 1_250_000
     assert!(vault::current_nav_with(&v, 0, 250_000) == 1_250_000, 0);
     destroy_test_vault(v);
 }
 
 #[test]
 fun deposit_direction_no_drain_no_dilution() {
-    // Rule-9 keystone: with a position floor open, deposit-then-withdraw never extracts
+    // Rule-9 keystone: with a predict_value marked, deposit-then-withdraw never extracts
     // more than deposited, and an existing LP's share value never drops on a new deposit.
     let mut ctx = tx_context::dummy();
     let mut v = new_test_vault(&mut ctx);
-    fund_idle(&mut v, 10_000_000, &mut ctx);
-    let floor = 4_000_000u64;                       // open Predict position worth >= floor
-    // seed an initial LP so total_shares > 0
-    let lp0 = vault::deposit(&mut v, mint_q(10_000_000, &mut ctx), 0, floor, &mut ctx);
-    let nav_before = vault::current_nav_with(&v, 0, floor);
+    let pv = 4_000_000u64;
+    let lp0 = vault::deposit(&mut v, mint_q(10_000_000, &mut ctx), 0, pv, &mut ctx);
+    let nav_before = vault::current_nav_with(&v, 0, pv);
     let shares_before = vault::total_shares(&v);
-    // new depositor adds 5.0; must not dilute lp0 (share price non-decreasing)
-    let lp1 = vault::deposit(&mut v, mint_q(5_000_000, &mut ctx), 0, floor, &mut ctx);
-    let nav_after = vault::current_nav_with(&v, 0, floor);
-    // share price = nav/total_shares must not fall
-    assert!(nav_after * (shares_before as u128) >= nav_before * (vault::total_shares(&v) as u128) - nav_before, 1);
-    // immediate withdraw of lp1 returns <= what was put in (no drain)
-    let back = vault::withdraw(&mut v, lp1, 0, floor, &mut ctx);
-    assert!(coin::value(&back) <= 5_000_000, 2);
+    let lp1 = vault::deposit(&mut v, mint_q(5_000_000, &mut ctx), 0, pv, &mut ctx);
+    let nav_after = vault::current_nav_with(&v, 0, pv);
+    // share price non-decreasing: nav_after/shares_after >= nav_before/shares_before
+    assert!(nav_after * (shares_before as u128) >= nav_before * (vault::total_shares(&v) as u128), 1);
+    let back = vault::withdraw(&mut v, lp1, 0, pv, &mut ctx);
+    assert!(coin::value(&back) <= 5_000_000, 2);   // no drain
     burn_q(back); burn_share(lp0);
     destroy_test_vault(v);
 }
 ```
 
-(Use the existing test helpers in the vault test file; if `mint_q`/`burn_q`/`burn_share` names differ, match the existing ones.)
+- [ ] **Step 2: Run to verify they fail.**
 
-- [ ] **Step 2: Run tests to verify they fail.**
+Run: `cd move/triloop && sui move test nav_includes_predict_value deposit_direction`
+Expected: FAIL — `current_nav_with` arity mismatch.
 
-Run: `cd move/triloop && sui move test nav_includes_predict_floor deposit_direction`
-Expected: FAIL — `current_nav_with` arity mismatch (takes 1 value arg today).
-
-- [ ] **Step 3: Thread the predict floor through vault NAV.** In `vault.move`:
+- [ ] **Step 3: Thread predict value through vault NAV.** In `vault.move`:
 
 ```move
 public(package) fun current_nav_with<Quote, Sleeve>(
     vault: &Vault<Quote, Sleeve>,
     ironbank_value: u64,
-    predict_floor: u64,
+    predict_value: u64,
 ): u128 {
-    nav::live_nav(balance::value(&vault.idle), ironbank_value, predict_floor, 0, 0)
+    nav::live_nav(balance::value(&vault.idle), ironbank_value, 0, predict_value, 0)
 }
 
 public fun current_nav<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>): u128 {
@@ -124,447 +174,418 @@ public fun current_nav<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>): u128 {
 }
 ```
 
-Update `deposit` and `withdraw` to take `predict_floor: u64` (placed after `ironbank_value`) and pass it through every `current_nav_with(...)` call inside them.
+Update `deposit` and `withdraw` to take `predict_value: u64` (after `ironbank_value`) and pass it through every `current_nav_with(...)` inside them.
 
-- [ ] **Step 4: Add sleeve movement.** In `vault.move`, mirror `take_idle`/`return_idle`:
+- [ ] **Step 4: Add sleeve movement** in `vault.move` (mirror `take_idle`/`return_idle`):
 
 ```move
 public(package) fun take_sleeve<Quote, Sleeve>(
-    vault: &mut Vault<Quote, Sleeve>,
-    amount: u64,
-): Balance<Sleeve> {
-    balance::split(&mut vault.sleeve, amount)
-}
+    vault: &mut Vault<Quote, Sleeve>, amount: u64,
+): Balance<Sleeve> { balance::split(&mut vault.sleeve, amount) }
 
 public(package) fun return_sleeve<Quote, Sleeve>(
-    vault: &mut Vault<Quote, Sleeve>,
-    funds: Balance<Sleeve>,
-) {
-    balance::join(&mut vault.sleeve, funds)
-}
+    vault: &mut Vault<Quote, Sleeve>, funds: Balance<Sleeve>,
+) { balance::join(&mut vault.sleeve, funds) }
 ```
 
-- [ ] **Step 5: Fix the iron_bank caller.** In `move/triloop/sources/ironbank.move`, every `vault::deposit(...)` / `vault::withdraw(...)` call now needs the extra `predict_floor` arg — pass `0` (iron_bank deposit/withdraw reads no predict position):
+- [ ] **Step 5: Fix the iron_bank caller** in `ironbank.move` — every `vault::deposit`/`vault::withdraw` now needs the extra `predict_value` arg; pass `0` (iron_bank deposit reads no predict position — CF-1):
 
 ```move
-vault::deposit(vault, payment, value, 0, ctx)   // was: (vault, payment, value, ctx)
+vault::deposit(vault, payment, value, 0, ctx)
 vault::withdraw(vault, shares, value, 0, ctx)
 ```
 
-Also update any existing vault tests that call `deposit`/`withdraw`/`current_nav_with` to the new arity (add `0`).
+Update existing vault tests calling `deposit`/`withdraw`/`current_nav_with` to the new arity (add `0`).
 
-- [ ] **Step 6: Run the full suite.**
+- [ ] **Step 6: Run full suite, then commit.**
 
 Run: `cd move/triloop && sui move test`
-Expected: PASS — all prior tests (57) + the 2 new ones green.
-
-- [ ] **Step 7: Commit.**
+Expected: PASS (prior + 2 new).
 
 ```bash
 git add move/triloop/sources/vault.move move/triloop/sources/ironbank.move move/triloop/tests/
-git commit -m "feat(triloop): thread Predict floor through vault NAV + sleeve take/return (Plan 2b Task 1)"
+git commit -m "feat(triloop): thread predict value through vault NAV + sleeve take/return (Plan 2b Task 2)"
 ```
 
 ---
 
-### Task 2: Predict interface stub in `margin_iface`
+### Task 3: Predict interface stub in `margin_iface`
 
 **Files:**
-- Create: `move/margin_iface/sources/expiry_market.move`
-- Create: `move/margin_iface/sources/predict_manager.move`
-- Create: `move/margin_iface/sources/market_oracle.move` (only if §0b shows the floor reader lives here)
-- Modify: `move/margin_iface/Move.toml` (add the predict package address if it is a separate published-at address from `deepbook_margin`)
+- Create: `move/margin_iface/sources/predict.move`
+- Create: `move/margin_iface/sources/plp.move`
+- Modify: `move/margin_iface/Move.toml` (add the predict package address `0xf5ea…5138`)
 
 **Interfaces:**
-- Consumes: the §0b-pinned signatures + module/package addresses.
-- Produces: stub modules (`<pkg>::expiry_market`, `<pkg>::predict_manager`, …) with types + the exact fns the adapter calls, `abort 0` bodies — so `predict_adapter.move` compiles against them in the unit-test build.
+- Produces: `<predict>::predict` (`Predict has key`; `supply`/`withdraw` abort-0) and `<predict>::plp` (`PLP has drop`) so `predict_adapter.move` compiles in the unit-test build.
 
-This task is validated by `sui move build`, NOT unit tests (the stub bodies never run). **Reconcile every signature against the §0b section in `move-notes.md`; if it differs from the code below, the §0b output wins.**
+Validated by `sui move build`, NOT unit tests (bodies never run).
 
-- [ ] **Step 1: Write the `expiry_market` stub** (signatures per §0b; the block below uses the `2026-06-01-verified-protocol-api.md` baseline — adjust to §0b):
+- [ ] **Step 1: Write `plp.move`.**
 
 ```move
-/// Interface stub — predict package. Types + only the fns the predict adapter calls,
-/// signatures matching the deployed package verbatim (see move-notes "Plan 2b §0b").
+/// Interface stub — predict package PLP LP-token witness. Real abilities: `drop`.
+/// Held by the vault as `Coin<PLP>`. Build-gated only; never runs on-chain.
+module predict::plp;
+
+public struct PLP has drop {}
+```
+
+- [ ] **Step 2: Write `predict.move`** (signatures verbatim from §0b):
+
+```move
+/// Interface stub — predict AMM LP vault. Types + only the fns the predict adapter
+/// calls, signatures matching the deployed package (move-notes "Plan 2b §0b").
 /// Bodies `abort 0` never execute — the real package runs at runtime. Build-gated only.
-module <predict_pkg>::expiry_market;
+module predict::predict;
 
 use sui::clock::Clock;
-use <predict_pkg>::predict_manager::PredictManager;
-// + ProtocolConfig / MarketOracle / PythSource handles per §0b
+use sui::coin::Coin;
+use predict::plp::PLP;
 
-public struct ExpiryMarket has key { id: UID }
+/// Real abilities: `key`. Shared AMM vault object. `id` placeholder suffices for linking.
+public struct Predict has key { id: UID }
 
-/// OPEN a range position. Real return: order_id (u256). Pulls DUSDC from the manager.
-public fun mint(
-    _market: &mut ExpiryMarket,
-    _manager: &mut PredictManager,
-    /* _config, _market_oracle, _pyth per §0b */
-    _lower_strike: u64, _higher_strike: u64, _quantity: u64, _leverage: u64,
-    _clock: &Clock, _ctx: &mut TxContext,
-): u256 { abort 0 }
+/// Supply `coin` as LP; returns LP tokens. Real return: Coin<PLP>.
+public fun supply<T>(
+    _self: &mut Predict, _coin: Coin<T>, _clock: &Clock, _ctx: &mut TxContext,
+): Coin<PLP> { abort 0 }
 
-/// CLOSE/settle. Settled branch is permissionless. Real return: (u256, Option<u256>).
-public fun redeem(
-    _market: &mut ExpiryMarket,
-    _manager: &mut PredictManager,
-    /* _config, _market_oracle, _pyth per §0b */
-    _order_id: u256, _close_quantity: u64, _clock: &Clock, _ctx: &mut TxContext,
-): (u256, Option<u256>) { abort 0 }
-
-/// Worst-case redeemable value reader for an order (EXACT name/sig per §0b Step 3).
-/// If the deployed package has no such reader, omit this and compute the floor in the
-/// adapter from strikes + MarketOracle (still declare the oracle read fn here).
-public fun position_floor_value(
-    _market: &ExpiryMarket, _order_id: u256, _clock: &Clock,
-): u64 { abort 0 }
+/// Redeem `plp` for the underlying. Real return: Coin<T>.
+public fun withdraw<T>(
+    _self: &mut Predict, _plp: Coin<PLP>, _clock: &Clock, _ctx: &mut TxContext,
+): Coin<T> { abort 0 }
 ```
 
-- [ ] **Step 2: Write the `predict_manager` stub.**
+- [ ] **Step 3: Add the predict address to `Move.toml`.** Mirror the existing `deepbook_margin` block:
 
-```move
-module <predict_pkg>::predict_manager;
-
-/// Real abilities per §0b. PredictManager is `key`-only (NO store) — vault pins its ID,
-/// never stores the object (spec A-2). DepositCap is the funds path; delegation caps
-/// (if §0b confirms key+store) are what the trustless vault holds.
-public struct PredictManager has key { id: UID }
-// + cap types per §0b custody verdict (e.g. PredictTradeCap has key, store)
+```toml
+[addresses]
+# ... existing ...
+predict = "0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138"
 ```
-
-- [ ] **Step 3: Add the predict address to `Move.toml`** if the predict package is published at a different address than `deepbook_margin` (per §0b). Mirror the existing `deepbook_margin` `[addresses]` / published-at entry.
 
 - [ ] **Step 4: Build to verify the stub compiles.**
 
 Run: `cd move/margin_iface && sui move build`
-Expected: PASS (warnings about unused params are fine).
+Expected: PASS (unused-param warnings OK).
 
 - [ ] **Step 5: Commit.**
 
 ```bash
 git add move/margin_iface/
-git commit -m "feat(triloop): predict interface stub in margin_iface — abort-0 ABI for unit-test build (Plan 2b Task 2)"
+git commit -m "feat(triloop): predict + plp interface stub in margin_iface (Plan 2b Task 3)"
 ```
 
 ---
 
-### Task 3: `triloop::predict_adapter` (sole import site) + error codes
+### Task 4: `triloop::predict_adapter` (sole import site) + error codes
 
 **Files:**
 - Modify: `move/triloop/sources/errors.move`
 - Create: `move/triloop/sources/predict_adapter.move`
 
 **Interfaces:**
-- Consumes: the stub from Task 2; `vault::uid`/`uid_mut`.
+- Consumes: the stub from Task 3; `vault::uid`/`uid_mut`; `nav::mark_within_bound`.
 - Produces (all `public(package)`):
-  - `install<S>(vault_uid, market, manager, [caps per §0b], …)` — one-time; `ECapAlreadyInstalled`; pins market + manager IDs.
-  - `open<S>(vault_uid, coin: Coin<S>, market, manager, lower, higher, qty, leverage, …, clock, ctx)` — `mint`; aborts `EPredictPositionExists` if a position is open; writes `order_id` to `PositionKey`.
-  - `settle<S>(vault_uid, market, manager, …, clock, ctx): Coin<S>` — reads `PositionKey`, `redeem` settled branch, removes `PositionKey`.
-  - `position_floor_value<S>(vault_uid, market, oracle/[pyth], clock): u64` — 0 when no `PositionKey`; `EOracleStale` on stale read; `EWrongMarket` if market mismatches the pinned ID.
-  - `has_position(vault_uid): bool`.
+  - `install(vault_uid, predict)`; `assert_predict(vault_uid, predict)`;
+  - `supply(vault_uid, predict, coin: Coin<DUSDC>, clock)`; `withdraw(vault_uid, predict, plp_amount: Option<u64>, clock, ctx): Coin<DUSDC>`;
+  - `held_plp(vault_uid): u64`; `set_mark(vault_uid, value, ts_ms)`; `read_mark(vault_uid): (u64,u64)`; `has_plp(vault_uid): bool`.
 
-This layer is NOT Move-unit-testable (calls `abort 0` stubs) — validated by `sui move build` + the Task 5 e2e, exactly like `ironbank_adapter`.
+NOT Move-unit-testable (calls `abort 0` stubs) — `sui move build` + Task 6 e2e.
 
 - [ ] **Step 1: Add error codes** to `errors.move` (next free after 19):
 
 ```move
-const EWrongMarket: u64 = 20;
-const ENoPredictPosition: u64 = 21;
-const EPredictPositionExists: u64 = 22;
+const EWrongPredict: u64 = 20;
+const EStaleMark: u64 = 21;
+const EMarkTooHigh: u64 = 22;
 
-public fun wrong_market(): u64 { EWrongMarket }
-public fun no_predict_position(): u64 { ENoPredictPosition }
-public fun predict_position_exists(): u64 { EPredictPositionExists }
+public fun wrong_predict(): u64 { EWrongPredict }
+public fun stale_mark(): u64 { EStaleMark }
+public fun mark_too_high(): u64 { EMarkTooHigh }
 ```
 
-(`EOracleStale = 4` already exists → use `errors::oracle_stale()`.)
-
-- [ ] **Step 2: Write `predict_adapter.move`** mirroring `ironbank_adapter.move`. Key shape (reconcile fn args against §0b):
+- [ ] **Step 2: Write `predict_adapter.move`** (the type alias `<predict>` resolves to the `predict` address from Move.toml; DUSDC is the `Sleeve` type param `S` at the call site):
 
 ```move
-/// SOLE import site for the external predict package (Plan 2b). Stores delegation caps
-/// (trustless branch) + the open position's order_id in dynamic fields on the vault UID
-/// so external types never reach vault.move. NOT Move-unit-testable — build + e2e only.
+/// SOLE import site for the external predict package (Plan 2b LP-supply leg). Holds the
+/// vault's Coin<PLP> + the pinned Predict id + the keeper mark in dynamic fields on the
+/// vault UID so external types never reach vault.move. NOT Move-unit-testable — build + e2e.
 module triloop::predict_adapter;
 
+use std::option::Option;
 use sui::clock::Clock;
-use sui::coin::Coin;
+use sui::coin::{Self, Coin};
 use sui::dynamic_field as df;
 use triloop::errors;
-use <predict_pkg>::expiry_market::{Self as expiry_market, ExpiryMarket};
-use <predict_pkg>::predict_manager::PredictManager;
+use triloop::nav;
+use predict::predict::{Self as predict, Predict};
+use predict::plp::PLP;
 
-public struct MarketKey() has copy, drop, store;     // pinned (market_id, manager_id)
-public struct PositionKey() has copy, drop, store;    // open order_id: u256
-// CapKey only if §0b custody = TRUSTLESS (stores the delegation cap)
+public struct PlpKey() has copy, drop, store;      // holds Coin<PLP>
+public struct PredictKey() has copy, drop, store;  // pinned Predict object id
+public struct MarkKey() has copy, drop, store;     // holds Mark
+public struct Mark has copy, drop, store { value: u64, ts_ms: u64 }
 
-public(package) fun install<S>(
-    vault_uid: &mut UID,
-    market: &ExpiryMarket,
-    manager: &PredictManager,
-    /* caps per §0b */
+public(package) fun install(vault_uid: &mut UID, predict: &Predict) {
+    assert!(!df::exists(vault_uid, PredictKey()), errors::cap_already_installed());
+    df::add(vault_uid, PredictKey(), object::id(predict));
+}
+
+fun assert_predict(vault_uid: &UID, predict: &Predict) {
+    assert!(df::exists(vault_uid, PredictKey()), errors::wrong_predict());
+    let pinned: ID = *df::borrow(vault_uid, PredictKey());
+    assert!(object::id(predict) == pinned, errors::wrong_predict());
+}
+
+public(package) fun has_plp(vault_uid: &UID): bool { df::exists(vault_uid, PlpKey()) }
+
+public(package) fun held_plp(vault_uid: &UID): u64 {
+    if (df::exists(vault_uid, PlpKey())) {
+        coin::value<PLP>(df::borrow(vault_uid, PlpKey()))
+    } else { 0 }
+}
+
+public(package) fun supply<S>(
+    vault_uid: &mut UID, predict_obj: &mut Predict, coin: Coin<S>, clock: &Clock, ctx: &mut TxContext,
 ) {
-    assert!(!df::exists(vault_uid, MarketKey()), errors::cap_already_installed());
-    df::add(vault_uid, MarketKey(), (object::id(market), object::id(manager)));
-    // df::add(vault_uid, CapKey(), cap)  // trustless branch only
+    assert_predict(vault_uid, predict_obj);
+    let plp = predict::supply<S>(predict_obj, coin, clock, ctx);
+    if (df::exists(vault_uid, PlpKey())) {
+        let held: &mut Coin<PLP> = df::borrow_mut(vault_uid, PlpKey());
+        coin::join(held, plp);
+    } else {
+        df::add(vault_uid, PlpKey(), plp);
+    }
 }
 
-fun assert_market(vault_uid: &UID, market: &ExpiryMarket) {
-    assert!(df::exists(vault_uid, MarketKey()), errors::no_predict_position());
-    let (pinned_market, _): (ID, ID) = *df::borrow(vault_uid, MarketKey());
-    assert!(object::id(market) == pinned_market, errors::wrong_market());
-}
-
-public(package) fun has_position(vault_uid: &UID): bool {
-    df::exists(vault_uid, PositionKey())
-}
-
-public(package) fun open<S>(
-    vault_uid: &mut UID,
-    market: &mut ExpiryMarket,
-    manager: &mut PredictManager,
-    coin: Coin<S>,
-    lower: u64, higher: u64, qty: u64, leverage: u64,
-    clock: &Clock, ctx: &mut TxContext,
-) {
-    assert_market(vault_uid, market);
-    assert!(!df::exists(vault_uid, PositionKey()), errors::predict_position_exists());
-    // fund the manager from `coin` then mint, per §0b funding path
-    let order_id = expiry_market::mint(market, manager, lower, higher, qty, leverage, clock, ctx);
-    df::add(vault_uid, PositionKey(), order_id);
-}
-
-public(package) fun settle<S>(
-    vault_uid: &mut UID,
-    market: &mut ExpiryMarket,
-    manager: &mut PredictManager,
-    clock: &Clock, ctx: &mut TxContext,
+public(package) fun withdraw<S>(
+    vault_uid: &mut UID, predict_obj: &mut Predict, plp_amount: Option<u64>, clock: &Clock, ctx: &mut TxContext,
 ): Coin<S> {
-    assert_market(vault_uid, market);
-    assert!(df::exists(vault_uid, PositionKey()), errors::no_predict_position());
-    let order_id: u256 = df::remove(vault_uid, PositionKey());
-    let (_, _) = expiry_market::redeem(market, manager, order_id, /*close_qty all*/ 0, clock, ctx);
-    // collect payout Coin<S> from the manager per §0b withdraw path
-    abort 0  // replaced by the real payout-collection per §0b
+    assert_predict(vault_uid, predict_obj);
+    let held: &mut Coin<PLP> = df::borrow_mut(vault_uid, PlpKey());
+    let to_redeem = if (option::is_some(&plp_amount)) {
+        coin::split(held, *option::borrow(&plp_amount), ctx)
+    } else {
+        let all = coin::value(held);
+        coin::split(held, all, ctx)
+    };
+    predict::withdraw<S>(predict_obj, to_redeem, clock, ctx)
 }
 
-public(package) fun position_floor_value<S>(
-    vault_uid: &UID,
-    market: &ExpiryMarket,
-    clock: &Clock,
-): u64 {
-    if (!df::exists(vault_uid, PositionKey())) return 0;
-    assert_market(vault_uid, market);
-    let order_id: u256 = *df::borrow(vault_uid, PositionKey());
-    // EOracleStale freshness assert per §0b, then read worst-case value
-    expiry_market::position_floor_value(market, order_id, clock)
+/// Keeper-pushed mark, upper-bounded by the on-chain held PLP amount (drain defense).
+public(package) fun set_mark(vault_uid: &mut UID, value: u64, ts_ms: u64) {
+    assert!(nav::mark_within_bound(value, held_plp(vault_uid)), errors::mark_too_high());
+    if (df::exists(vault_uid, MarkKey())) {
+        let m: &mut Mark = df::borrow_mut(vault_uid, MarkKey());
+        m.value = value; m.ts_ms = ts_ms;
+    } else {
+        df::add(vault_uid, MarkKey(), Mark { value, ts_ms });
+    }
+}
+
+public(package) fun read_mark(vault_uid: &UID): (u64, u64) {
+    if (df::exists(vault_uid, MarkKey())) {
+        let m: &Mark = df::borrow(vault_uid, MarkKey());
+        (m.value, m.ts_ms)
+    } else { (0, 0) }
 }
 ```
 
-(The `settle` payout-collection and the floor freshness/Pyth args are §0b-dependent — finalize them against the pinned ABI; the `abort 0` placeholder above MUST be replaced with the real payout path before Task 5.)
+- [ ] **Step 3: Build, then run the unit suite.**
 
-- [ ] **Step 3: Build.**
+Run: `cd move/triloop && sui move build && sui move test`
+Expected: PASS (same test count as Task 2; adapter itself untested).
 
-Run: `cd move/triloop && sui move build`
-Expected: PASS.
-
-- [ ] **Step 4: Run the unit suite** (proves the adapter didn't break the pure core; adapter itself untested here).
-
-Run: `cd move/triloop && sui move test`
-Expected: PASS (same count as Task 1).
-
-- [ ] **Step 5: Commit.**
+- [ ] **Step 4: Commit.**
 
 ```bash
 git add move/triloop/sources/errors.move move/triloop/sources/predict_adapter.move
-git commit -m "feat(triloop): predict_adapter sole-import-site + error codes 20-22 (Plan 2b Task 3)"
+git commit -m "feat(triloop): predict_adapter sole-import-site + error codes 20-22 (Plan 2b Task 4)"
 ```
 
 ---
 
-### Task 4: `triloop::predict` business layer
+### Task 5: `triloop::predict` business layer
 
 **Files:**
 - Create: `move/triloop/sources/predict.move`
 
 **Interfaces:**
-- Consumes: `predict_adapter` (Task 3); `vault::{deposit, withdraw, take_sleeve, return_sleeve, assert_rebalanceable, uid, uid_mut, epoch, AdminCap, StrategistCap}`.
-- Produces:
-  - `public fun install_predict_caps<Q,S>(_: &AdminCap, vault, market, manager, …)`
-  - `public fun deposit<Q,S>(vault, payment: Coin<Q>, market, clock, ctx): Coin<SHARE>`
-  - `public fun withdraw<Q,S>(vault, shares: Coin<SHARE>, market, clock, ctx): Coin<Q>`
-  - `public fun open_position<Q,S>(_: &StrategistCap, vault, market, manager, amount, lower, higher, qty, leverage, clock, ctx)`
-  - `public fun settle_position<Q,S>(_: &StrategistCap, vault, market, manager, clock, ctx)`
-  - events `PredictOpened` / `PredictSettled`.
+- Consumes: `predict_adapter` (Task 4); `nav::mark_fresh`; `vault::{deposit, withdraw, take_sleeve, return_sleeve, assert_rebalanceable, uid, uid_mut, epoch, AdminCap, StrategistCap}`.
+- Produces: `install_predict`, `deposit`, `withdraw`, `supply_to_predict`, `withdraw_from_predict`, `update_mark`, events `PredictSupplied`/`PredictWithdrawn`/`MarkUpdated`.
 
-Mirror `ironbank.move`. Build-gated + e2e, not unit-tested.
+Build-gated + e2e, not unit-tested.
 
-- [ ] **Step 1: Write `predict.move`** (reconcile args against §0b):
+- [ ] **Step 1: Write `predict.move`.**
 
 ```move
-/// Public Predict business layer (Plan 2b). deposit/withdraw read the EXACT worst-case
-/// floor of the open position (0 when none) and forward it to dep-free vault pricing.
-/// open/settle = StrategistCap Idle rebalance over the DUSDC sleeve. Build + e2e only.
+/// Public Predict LP-supply business layer (Plan 2b). deposit/withdraw price off the
+/// keeper-pushed predict mark (deposit asserts freshness; withdraw uses it as a
+/// conservative floor). supply/withdraw = StrategistCap Idle rebalance over the DUSDC
+/// sleeve. Build + e2e only. CF-1: passes ironbank_value 0 (single-leg pricing).
 module triloop::predict;
 
 use sui::clock::Clock;
 use sui::coin::{Self, Coin};
 use sui::event;
+use triloop::nav;
 use triloop::predict_adapter as adapter;
+use triloop::errors;
 use triloop::share::SHARE;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
-use <predict_pkg>::expiry_market::ExpiryMarket;
-use <predict_pkg>::predict_manager::PredictManager;
+use predict::predict::Predict;
 
-public struct PredictOpened has copy, drop {
-    vault_id: ID, amount: u64, floor_after: u64, epoch: u64,
-}
-public struct PredictSettled has copy, drop {
-    vault_id: ID, payout: u64, floor_after: u64, epoch: u64,
-}
+public struct PredictSupplied has copy, drop { vault_id: ID, amount: u64, held_plp: u64, epoch: u64 }
+public struct PredictWithdrawn has copy, drop { vault_id: ID, payout: u64, held_plp: u64, epoch: u64 }
+public struct MarkUpdated has copy, drop { vault_id: ID, value: u64, ts_ms: u64, epoch: u64 }
 
-public fun install_predict_caps<Q, S>(
-    _: &AdminCap, vault: &mut Vault<Q, S>,
-    market: &ExpiryMarket, manager: &PredictManager,
-) {
-    adapter::install(vault::uid_mut(vault), market, manager);
+public fun install_predict<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>, predict: &Predict) {
+    adapter::install(vault::uid_mut(vault), predict);
 }
 
+/// Deposit priced off the marked predict value; asserts the mark is fresh when a
+/// position is held (a stale/too-high mark must not let a depositor dilute LPs).
 public fun deposit<Q, S>(
-    vault: &mut Vault<Q, S>, payment: Coin<Q>,
-    market: &ExpiryMarket, clock: &Clock, ctx: &mut TxContext,
+    vault: &mut Vault<Q, S>, payment: Coin<Q>, clock: &Clock, ctx: &mut TxContext,
 ): Coin<SHARE> {
-    let floor = read_floor(vault, market, clock);
-    vault::deposit(vault, payment, 0, floor, ctx)   // ironbank_value 0 here
+    let value = read_fresh_mark(vault, clock);
+    vault::deposit(vault, payment, 0, value, ctx)
 }
 
+/// Withdraw priced off the marked value used as a conservative floor (no freshness
+/// assert — an old floor only under-pays the withdrawer, always safe for remaining LPs).
 public fun withdraw<Q, S>(
-    vault: &mut Vault<Q, S>, shares: Coin<SHARE>,
-    market: &ExpiryMarket, clock: &Clock, ctx: &mut TxContext,
+    vault: &mut Vault<Q, S>, shares: Coin<SHARE>, clock: &Clock, ctx: &mut TxContext,
 ): Coin<Q> {
-    let floor = read_floor(vault, market, clock);
-    vault::withdraw(vault, shares, 0, floor, ctx)
+    let (value, _ts) = adapter::read_mark(vault::uid(vault));
+    vault::withdraw(vault, shares, 0, value, ctx)
 }
 
-fun read_floor<Q, S>(vault: &Vault<Q, S>, market: &ExpiryMarket, clock: &Clock): u64 {
-    if (adapter::has_position(vault::uid(vault))) {
-        adapter::position_floor_value<S>(vault::uid(vault), market, clock)
-    } else { 0 }
+fun read_fresh_mark<Q, S>(vault: &Vault<Q, S>, clock: &Clock): u64 {
+    let (value, ts) = adapter::read_mark(vault::uid(vault));
+    if (adapter::has_plp(vault::uid(vault))) {
+        assert!(nav::mark_fresh(ts, clock.timestamp_ms()), errors::stale_mark());
+    };
+    value
 }
 
-public fun open_position<Q, S>(
-    _: &StrategistCap, vault: &mut Vault<Q, S>,
-    market: &mut ExpiryMarket, manager: &mut PredictManager,
-    amount: u64, lower: u64, higher: u64, qty: u64, leverage: u64,
-    clock: &Clock, ctx: &mut TxContext,
+public fun supply_to_predict<Q, S>(
+    _: &StrategistCap, vault: &mut Vault<Q, S>, predict: &mut Predict,
+    amount: u64, clock: &Clock, ctx: &mut TxContext,
 ) {
     vault::assert_rebalanceable(vault);
     let vault_id = object::id(vault);
     let epoch = vault::epoch(vault);
-    let funds = vault::take_sleeve(vault, amount);
+    let funds = vault::take_sleeve(vault, amount);   // aborts if amount > sleeve
     let c = coin::from_balance(funds, ctx);
-    adapter::open<S>(vault::uid_mut(vault), market, manager, c, lower, higher, qty, leverage, clock, ctx);
-    let floor_after = adapter::position_floor_value<S>(vault::uid(vault), market, clock);
-    event::emit(PredictOpened { vault_id, amount, floor_after, epoch });
+    adapter::supply<S>(vault::uid_mut(vault), predict, c, clock, ctx);
+    let held = adapter::held_plp(vault::uid(vault));
+    event::emit(PredictSupplied { vault_id, amount, held_plp: held, epoch });
 }
 
-public fun settle_position<Q, S>(
-    _: &StrategistCap, vault: &mut Vault<Q, S>,
-    market: &mut ExpiryMarket, manager: &mut PredictManager,
-    clock: &Clock, ctx: &mut TxContext,
+public fun withdraw_from_predict<Q, S>(
+    _: &StrategistCap, vault: &mut Vault<Q, S>, predict: &mut Predict,
+    plp_amount: Option<u64>, clock: &Clock, ctx: &mut TxContext,
 ) {
     vault::assert_rebalanceable(vault);
     let vault_id = object::id(vault);
     let epoch = vault::epoch(vault);
-    let c = adapter::settle<S>(vault::uid_mut(vault), market, manager, clock, ctx);
+    let c = adapter::withdraw<S>(vault::uid_mut(vault), predict, plp_amount, clock, ctx);
     let payout = coin::value(&c);
     vault::return_sleeve(vault, coin::into_balance(c));
-    let floor_after = adapter::position_floor_value<S>(vault::uid(vault), market, clock);
-    event::emit(PredictSettled { vault_id, payout, floor_after, epoch });
+    let held = adapter::held_plp(vault::uid(vault));
+    event::emit(PredictWithdrawn { vault_id, payout, held_plp: held, epoch });
+}
+
+/// StrategistCap pushes a conservative mark (computed off-chain at the floor ratio).
+/// The adapter bounds it by held PLP on-chain (EMarkTooHigh).
+public fun update_mark<Q, S>(
+    _: &StrategistCap, vault: &mut Vault<Q, S>, value: u64, clock: &Clock,
+) {
+    let vault_id = object::id(vault);
+    let epoch = vault::epoch(vault);
+    let ts = clock.timestamp_ms();
+    adapter::set_mark(vault::uid_mut(vault), value, ts);
+    event::emit(MarkUpdated { vault_id, value, ts_ms: ts, epoch });
 }
 ```
 
-- [ ] **Step 2: Build.**
+- [ ] **Step 2: Build, then run the unit suite.**
 
-Run: `cd move/triloop && sui move build`
-Expected: PASS.
+Run: `cd move/triloop && sui move build && sui move test`
+Expected: PASS (same count as Task 4).
 
-- [ ] **Step 3: Run the unit suite.**
-
-Run: `cd move/triloop && sui move test`
-Expected: PASS (same count as Task 3).
-
-- [ ] **Step 4: Commit.**
+- [ ] **Step 3: Commit.**
 
 ```bash
 git add move/triloop/sources/predict.move
-git commit -m "feat(triloop): predict business layer — install/deposit/withdraw + StrategistCap open/settle (Plan 2b Task 4)"
+git commit -m "feat(triloop): predict LP-supply business layer + keeper mark (Plan 2b Task 5)"
 ```
 
 ---
 
-### Task 5: testnet e2e round-trip
+### Task 6: testnet e2e round-trip
 
 **Files:**
 - Create: `scripts/e2e/predict-roundtrip.sh`
 
 **Interfaces:**
-- Consumes: the deployed triloop package (publish with the real predict git dep swapped in + `--skip-dependency-verification`), the §0b-pinned predict IDs.
-- Produces: a green round-trip proving stub-ABI ↔ deployed-package linkage for the Predict leg.
+- Consumes: the deployed triloop package (publish with the real predict git dep swapped in + `--skip-dependency-verification`), the §0b predict IDs.
+- Produces: a green round-trip proving stub-ABI ↔ deployed-package linkage for the LP-supply leg.
 
-Mirror `scripts/e2e/ironbank-roundtrip.sh`. Use gRPC/GraphQL endpoints where the existing script uses JSON-RPC if practical (P126).
+Mirror `scripts/e2e/ironbank-roundtrip.sh`. Prefer gRPC/GraphQL over JSON-RPC where the existing script allows (P126).
 
-- [ ] **Step 1: Write the script** with these asserted steps:
+- [ ] **Step 1: Write the script** asserting:
   1. Publish triloop with the real predict dep (Move.toml swap, `--skip-dependency-verification`); capture pkg + Vault IDs.
   2. `seed_sleeve` DUSDC into the vault.
-  3. `install_predict_caps` (assert 2nd call aborts `ECapAlreadyInstalled` = 16).
-  4. `open_position` a range; assert `PredictOpened` fired and NAV (`current_nav` / a read PTB) reflects the floor (> idle-only).
-  5. assert a 2nd `open_position` aborts `EPredictPositionExists` (= 22).
-  6. After settlement window, `settle_position`; assert `PredictSettled` fired, payout returned to sleeve, NAV catches up.
-  7. assert `settle_position` with no position aborts `ENoPredictPosition` (= 21).
+  3. `install_predict` (assert 2nd call aborts `ECapAlreadyInstalled` = 16).
+  4. `supply_to_predict` an amount; assert `PredictSupplied` fired and `held_plp` > 0.
+  5. `update_mark` with a value ≤ 1.05× held; assert `MarkUpdated`; assert `current_nav` (read PTB) reflects it.
+  6. assert `update_mark` with value > 1.05× held aborts `EMarkTooHigh` (= 22).
+  7. `deposit` then `withdraw` priced off the mark; assert no drain (withdraw ≤ deposit at flat mark).
+  8. `withdraw_from_predict` (None = all); assert `PredictWithdrawn`, DUSDC (≥ supplied, spread) back in sleeve.
+  9. assert a `deposit` with a stale mark aborts `EStaleMark` (= 21) — simulate by advancing time past `MAX_MARK_AGE_MS` without re-marking (or document if testnet clock control is infeasible and assert the fresh path only).
 
-- [ ] **Step 2: Run it on testnet.**
+- [ ] **Step 2: Run on testnet.**
 
 Run: `bash scripts/e2e/predict-roundtrip.sh`
-Expected: all steps GREEN; real predict events observed.
+Expected: all steps GREEN; real predict `supply`/`withdraw` observed.
 
 - [ ] **Step 3: Commit.**
 
 ```bash
 git add scripts/e2e/predict-roundtrip.sh
-git commit -m "test(triloop): testnet e2e predict round-trip — stub-ABI ↔ real predict linkage (Plan 2b Task 5)"
+git commit -m "test(triloop): testnet e2e predict LP-supply round-trip — stub-ABI ↔ real predict linkage (Plan 2b Task 6)"
 ```
 
 ---
 
-### Task 6: Move review chain + notes
+### Task 7: Move review chain + notes
 
 **Files:**
 - Modify: `move-notes.md`, `tasks/progress.md`
 
-**Interfaces:**
-- Consumes: the whole Plan 2b branch.
-- Produces: review verdict + updated notes.
+- [ ] **Step 1: Run the Move review chain** (project routing — NO generic reviewer on Move): `move-code-quality` → `sui-security-guard` → `sui-red-team`. Red-team focus: the `MARK_CAP_BPS` upper bound (drain via inflated mark), the deposit-fresh / withdraw-floor staleness asymmetry (dilution via stale-low mark), `PredictKey`/`PlpKey`/`MarkKey` df forgery, and the CF-1 single-leg-pricing assumption.
 
-- [ ] **Step 1: Run the Move review chain** (per project routing — NO generic reviewer on Move): `move-code-quality` → `sui-security-guard` → `sui-red-team`. Focus the red-team on: the **floor-formula correctness** (incorrect worst-case derivation re-opens dilution/drain), oracle freshness (`EOracleStale`) bypass, `PositionKey`/`MarketKey` forgery (wrong market/manager), and the custody model (cap-proof exfiltration if trustless).
+- [ ] **Step 2: Fix any Critical/Important findings**, re-run until clean.
 
-- [ ] **Step 2: Fix any Critical/Important findings**, re-run the chain until clean.
-
-- [ ] **Step 3: Update `move-notes.md`** with a "Plan 2b" section (shipped modules, custody verdict, stub decision, carry-forwards) and `tasks/progress.md` (mark Plan 2b done; remaining carry-forwards → 2c).
+- [ ] **Step 3: Update `move-notes.md`** (Plan 2b section: shipped modules, LP-supply branch, keeper-mark design + rails, stub decision, CF-1) and `tasks/progress.md` (Plan 2b done; directional M1 + unified NAV → 2c).
 
 - [ ] **Step 4: Commit.**
 
 ```bash
 git add move-notes.md tasks/progress.md
-git commit -m "docs(triloop): Plan 2b move-notes + review verdict — Predict leg complete (Plan 2b Task 6)"
+git commit -m "docs(triloop): Plan 2b move-notes + review verdict — Predict LP-supply leg complete (Plan 2b Task 7)"
 ```
 
 ---
 
 ## Self-Review
 
-**Spec coverage:** §1 slice boundary → Tasks 1,3,4 (Idle rebalance, sleeve, no LoopPosition). §2 §0b gate → Task 0. §3 oracle floor + CF-4 staleness → Task 1 (NAV thread) + Task 3 (`position_floor_value` + `EOracleStale`). §4.1 adapter (order_id persist A-1, market-id pin A-2, public-not-entry A-3) → Task 3. §4.2 business layer (install AdminCap A-4) → Task 4. §4.3 vault glue → Task 1. §4.4 nav → already present (noted in Task 1). §4.5 stub → Task 2. §5 tests (deposit-direction Rule-9 keystone) → Task 1; e2e → Task 5. §6 error codes → Task 3. §7 risks (floor red-team) → Task 6. All covered.
+**Spec coverage:** §2 §0b → Task 0 (done). §3 rails: upper-bound + freshness math → Task 1; deposit-fresh/withdraw-floor → Task 5; on-chain `held_plp` bound enforcement → Task 4 `set_mark`. §4.1 adapter (PlpKey/PredictKey/MarkKey, public-not-entry) → Task 4. §4.2 business layer (install AdminCap, StrategistCap rebalance, update_mark) → Task 5. §4.3 vault glue → Task 2. §4.4 nav math → Task 1. §4.5 stub → Task 3. §5 tests (mark-bound + freshness + deposit-direction Rule-9) → Tasks 1-2; e2e → Task 6. §6 error codes → Task 4. §7 CF-1 → flagged in Tasks 2/5/7. All covered.
 
-**Placeholder scan:** External-ABI fn args carry explicit "reconcile against §0b" notes rather than invented signatures — this is honest dependency on Task 0's gate (the 2a plan executed the same way), NOT a vague placeholder. The one `abort 0` in Task 3 `settle` is flagged as MUST-replace before Task 5. Pure-core code (Task 1 vault/nav) is complete and runnable.
+**Placeholder scan:** All code is concrete (signatures pinned in §0b). The only deferral is the `<predict>` address alias (resolved by Move.toml in Task 3) — not a placeholder. No "TBD"/"handle edge cases".
 
-**Type consistency:** `current_nav_with(vault, ironbank_value, predict_floor)` 3-arg used consistently across Tasks 1/4 and the iron_bank caller fix. `deposit`/`withdraw` 4-value-arg (`..., ironbank_value, predict_floor, ...`) consistent between Task 1 (vault) and Task 4 (predict layer passes `0` ironbank). `position_floor_value<S>` signature consistent Task 3 ↔ Task 4. `PositionKey`/`MarketKey` df keys consistent within Task 3.
+**Type consistency:** `current_nav_with(vault, ironbank_value, predict_value)` 3-arg consistent across Tasks 2/5 + the iron_bank caller fix. `deposit`/`withdraw` 4-value-arg (`..., ironbank_value, predict_value, ...`) consistent Task 2 (vault) ↔ Task 5 (predict passes ironbank 0). `adapter::supply<S>`/`withdraw<S>`/`held_plp`/`read_mark`/`set_mark` signatures consistent Task 4 ↔ Task 5. `nav::mark_within_bound`/`mark_fresh` consistent Task 1 ↔ Tasks 4/5. df keys `PlpKey`/`PredictKey`/`MarkKey` consistent within Task 4. `EMarkTooHigh=22`/`EStaleMark=21`/`EWrongPredict=20` consistent Tasks 4/6.
