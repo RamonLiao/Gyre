@@ -122,3 +122,22 @@ Pre-`writing-plans` Task 0. Verified against **live testnet RPC** (sui 1.73.1) �
 - (other margin pools confirmed: SUI `0xcdbbe6a7…`, DEEP `0x61064061…`, DBTC `0xf3440b4a…`)
 
 **Still TODO for `writing-plans`:** margin package git rev for Move.toml (source repo `MystenLabs/deepbookv3`, pick testnet-matching rev); confirm DeepBook core transitive dep pulled by margin pkg builds clean on sui 1.73.1.
+
+---
+
+## 2026-06-21 — Brand Selection, README Initialisation, and GitHub Repository Setup
+
+**Purpose:** Finalise branding for the project (selected "Gyre"), establish the initial `README.md` in British English, update `.gitignore` to exclude `plan.md`, and push the initialised repository to GitHub.
+
+**Actions Taken:**
+- **Branding:** Selected **Gyre** as the official brand name to align with the "Margin Loop" current mechanics and clean modern Web3/Sui naming aesthetics.
+- **Documentation:** Created [README.md](file:///Users/ramonliao/Documents/Code/Project/Web3/Hackathon/2026_Sui_Overflow/Tracks/2-DeepBook-Predict/03-three-protocol-margin-loop/README.md) in British English, outlining the pain points, solution, atomic PTB core loop, and option-bounded risk mitigation.
+- **Git & Remote Setup:**
+  - Added `plan.md` to `.gitignore` to prevent accidental commits of local planning scratchpads.
+  - Renamed the working branch to `main` (`git branch -M main`).
+  - Added the remote origin `git@github.com:RamonLiao/Gyre.git`.
+  - Pushed the codebase to `origin/main`.
+
+**Next Steps / TODO:**
+- Proceed to implementation of Plan 2 (wiring up the actual `deepbook_margin`, `iron_bank`, and `predict` modules in Move and the client-side TS SDK).
+
