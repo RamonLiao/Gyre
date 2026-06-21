@@ -403,3 +403,83 @@ SOURCE-DERIVED caveat: the `Coin<T> has store` vs phantom T abilities is a Move 
 | Epoch lock / min deposit | NONE detected | DEPLOYED-VERIFIED |
 | Args for supply/withdraw | `(&mut Predict, Coin<T>, &Clock, ctx)` only | DEPLOYED-VERIFIED |
 | Live PLP/DUSDC ratio | ~1.003266 naive / ~1.000072 conservative | DEPLOYED-VERIFIED (2026-06-21) |
+
+---
+
+## Plan 2b §0b ADDENDUM-2 — on-chain PLP supply accessor
+
+_Verified 2026-06-21 via `sui_getNormalizedMoveModulesByPackage` against live testnet bytecode._
+_Package: `0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138`_
+
+### Hard Answer: NO direct on-chain PLP-supply getter from `&Predict`
+
+There is **NO public function** in the deployed `predict`, `vault`, or `plp` modules that takes `&Predict` (or `&Vault`) and returns the PLP total supply as a `u64`.
+
+### What IS reachable from bytecode (DEPLOYED-VERIFIED)
+
+**`vault` module public functions (all take `&Vault`):**
+
+| Function | Signature | Returns |
+|----------|-----------|---------|
+| `vault::balance` | `(&Vault) -> u64` | Raw DUSDC balance in pool |
+| `vault::vault_value` | `(&Vault) -> u64` | Pool value net of MtM |
+| `vault::total_max_payout` | `(&Vault) -> u64` | Worst-case option payout owed |
+| `vault::total_mtm` | `(&Vault) -> u64` | Current mark-to-market of open positions |
+| `vault::asset_balance<T>` | `(&Vault) -> u64` | Asset balance by type param |
+
+All five take `&Vault` NOT `&Predict`. **There is no public `vault()` accessor on `Predict` returning `&Vault`** — the `predict` module's public functions return ONLY: `Coin<PLP>` (from `supply`), `Coin<T>` (from `withdraw`), and `u64` (from `available_withdrawal`, `base_spread`, `min_spread`, `utilization_multiplier`, `max_total_exposure_pct`, `accepted_quotes`, `ask_bounds`, `get_trade_amounts`, `get_range_trade_amounts`, `trading_paused`). None return `&Vault`.
+
+**`plp` module:** zero public functions, only the `PLP` OTW struct with `Drop` ability.
+
+**`predict` module:** no PLP-supply getter of any kind.
+
+### The indirect path: `coin::total_supply(&TreasuryCap<PLP>): u64`
+
+The Sui framework's `0x2::coin` module exposes:
+
+```move
+// DEPLOYED-VERIFIED (sui framework coin module)
+public fun total_supply<T>(cap: &TreasuryCap<T>): u64
+```
+
+`Predict` holds a `treasury_cap: TreasuryCap<PLP>` field. However:
+
+- This field is **private** to the `predict` module (Move struct fields are always module-private).
+- No public getter exposing `&TreasuryCap<PLP>` exists in the `predict` module.
+- Therefore, `coin::total_supply` **cannot be called from an external module** on the PLP treasury cap.
+
+### Conclusion: On-chain NAV computation is blocked
+
+An external Move module computing `plp_amount * (vault_balance - total_max_payout) / plp_total_supply` cannot call any on-chain function to obtain `plp_total_supply` from `&Predict`. The formula requires:
+
+1. `vault::balance(&vault)` — blocked: no `&Vault` accessor on `Predict`
+2. `vault::total_max_payout(&vault)` — same blockage
+3. `coin::total_supply(&treasury_cap)` — blocked: treasury_cap field is private
+
+All three inputs are structurally inaccessible from outside the `predict` package.
+
+### Alternatives for NAV valuation
+
+| Method | Feasibility | Notes |
+|--------|-------------|-------|
+| **Off-chain RPC** (`sui_getObject` on Predict shared obj) | FULLY FEASIBLE | Parse `content.vault.balance`, `content.vault.total_max_payout`, `content.treasury_cap.total_supply.value` directly from JSON — no PTB needed |
+| **`dev_inspect` PTB** calling internal fns | Only within same package | Cannot be used by Gyre's module |
+| **Oracle/price-feed** publishing PLP/DUSDC ratio | Feasible if Predict protocol publishes one | None detected in deployed package |
+| **Hardcode PLP_TOTAL_SUPPLY** | RISKY — changes every supply/withdraw | Not viable for dynamic NAV |
+| **Use `supply::value` from a `Supply<PLP>` ref** | Not reachable — `TreasuryCap` is private | Same blockage as `coin::total_supply` |
+
+**Recommended for Gyre**: NAV computation is done **off-chain** (TypeScript): read Predict shared object, compute ratio, pass as a parameter to the on-chain PTB if needed. For the iron_bank leg, this is already the approach — confirmed valid.
+
+### Exact call paths (for reference)
+
+From `&Predict` → values needed:
+
+```
+// These do NOT exist as callable fns from outside the predict package:
+predict.vault.balance          // field access — private
+predict.vault.total_max_payout // field access — private
+predict.treasury_cap.total_supply.value  // field access — private
+
+// What external modules CAN call:
+// NONE that return vault or plp supply data
+```
