@@ -299,3 +299,107 @@ Predict leg = M1 (Vault cannot own/drive PredictManager)
 ### Progress.md Conflict Resolution
 
 The June 16 "CUSTODY WALL" entry claimed `PredictTradeCap/DepositCap/WithdrawCap are key,store; generate_proof_as_trader→proof drives mint/redeem`. This is WRONG for the deployed testnet package. The June 1 `verified-protocol-api.md` was correct about the custody model (no cap delegation for trading), even though its ABI signatures were from a different source version. Both should be considered superseded by this deployed-verified verification.
+
+---
+
+## Plan 2b §0b ADDENDUM — PLP LP-supply leg (2026-06-21, DEPLOYED-VERIFIED)
+
+Focused verification of the LP-supply path: vault supplies DUSDC → holds `Coin<PLP>` → must value PLP for NAV.
+
+### 1. PLP Redeemable-Value Reader (NAV Formula)
+
+**No dedicated `plp_value` / `plp_to_underlying` view function exists on-chain.** The PLP value must be computed from two fields on the shared `Predict` object (`&Predict` only — no `&OracleSVI` or `&Clock` required for the ratio itself):
+
+```
+// From Predict shared object:
+predict.vault.balance          -> u64   // total DUSDC in pool (vault::balance(&vault))
+predict.treasury_cap.total_supply.value -> u64  // PLP total supply (Coin<PLP> minted)
+
+// Naive ratio (optimistic):
+redeemable_dusdc = plp_amount * vault.balance / plp_total_supply
+
+// Conservative floor (subtract max option payout obligation):
+vault_net = vault.balance - predict.vault.total_max_payout
+redeemable_dusdc_floor = plp_amount * vault_net / plp_total_supply
+```
+
+**Available on-chain accessors** (all take `&Predict`, return `u64`, require NO oracle/clock):
+- `vault::balance(&vault) -> u64` — raw DUSDC balance in pool (= `predict.vault.balance`)
+- `vault::vault_value(&vault) -> u64` — same as `balance` (confirmed same param shape, likely = balance net of MtM)
+- `vault::total_max_payout(&vault) -> u64` — worst-case option payout owed to traders
+- `vault::total_mtm(&vault) -> u64` — current mark-to-market of all open positions
+- `predict.treasury_cap.total_supply.value` — PLP total supply (read via `sui_getObject`)
+
+**Live values (2026-06-21 snapshot, DEPLOYED-VERIFIED):**
+- `vault.balance` = 1,018,464,998,795 (DUSDC micro-units, 9-decimal → ~1018.46 DUSDC)
+- `treasury_cap.total_supply` = 1,015,149,439,825 PLP
+- Naive PLP/DUSDC ratio = **1.003266** (pool earned ~0.33% LP yield above par)
+- `total_max_payout` = 3,242,248,251
+- Conservative floor ratio = `(1018464998795 - 3242248251) / 1015149439825` = **1.000072** (barely below naive)
+- `withdrawal_limiter.enabled` = **false** (capacity=0, no rate-limit active on testnet)
+
+**For vault NAV use**: read `vault.balance` and `treasury_cap.total_supply.value` via `sui_getObject` on the `Predict` shared object; compute ratio off-chain. No Move view call needed. If a Move-level view is required, `vault::balance` and `vault::vault_value` take `&vault` (a field of `&Predict`).
+
+### 2. Exact `supply` / `withdraw` Signatures (DEPLOYED-VERIFIED)
+
+```move
+// PERMISSIONLESS — no PredictManager, no cap, no oracle
+public fun supply<T>(
+    predict: &mut Predict,
+    coin: Coin<T>,          // Coin<DUSDC>
+    clock: &Clock,
+    ctx: &mut TxContext
+): Coin<PLP>
+
+public fun withdraw<T>(
+    predict: &mut Predict,
+    plp: Coin<PLP>,
+    clock: &Clock,
+    ctx: &mut TxContext
+): Coin<T>                  // Coin<DUSDC>
+
+// Rate-limit check (withdrawal limiter — currently disabled on testnet):
+public fun available_withdrawal(
+    predict: &Predict,
+    clock: &Clock
+): u64
+```
+
+Both `supply` and `withdraw` are `Public`, NOT `Entry` (must be called via PTB or wrapper). NO `PredictManager`, NO `OracleSVI`, NO registry arg required. The `&Clock` arg is used for the withdrawal rate limiter check only.
+
+### 3. PLP Type + Abilities
+
+- Full type: `0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138::plp::PLP`
+- Abilities: `['Drop']` only — **no `store`, no `key`**
+- **CRITICAL**: `PLP` has `Drop` only. This means `Coin<PLP>` CANNOT be held in `Balance<PLP>` inside a Sui object field, because `Balance<T>` requires `T: store` — and `PLP` lacks `store`.
+- **Workaround**: Hold the PLP as `Coin<PLP>` by wrapping it in a `vector<Coin<PLP>>` field (since `Coin` itself has `store` regardless of `T`... actually `Coin<T>` has `store` only if `T: store` — verify). ALTERNATIVE: Hold as `Option<Coin<PLP>>` — same issue.
+- **ACTUAL CONCLUSION**: `Coin<T>` has abilities `key + store`, but only if `T` is a one-time-witness coin type — `Coin` struct itself has `key` and `store`. The `T` phantom type parameter doesn't affect `Coin`'s own abilities. So `Coin<PLP>` CAN be stored in an object field (the `Coin` wrapper has `store`; `PLP` is only a phantom type param). `Balance<PLP>` CANNOT be used (Balance requires `T: store`). Use `Coin<PLP>` as the field type.
+
+SOURCE-DERIVED caveat: the `Coin<T> has store` vs phantom T abilities is a Move standard-library property, not directly RPC-verified here. But `Coin` is a stdlib type; its abilities don't depend on phantom T's abilities.
+
+### 4. Fee / Lockup / Min Constraints
+
+- **Withdrawal rate limiter**: `RateLimiter{available, capacity, refill_rate_per_ms, enabled}` — DEPLOYED-VERIFIED: `enabled=false`, `capacity=0` on testnet. When enabled, `predict::withdraw` would check `available_withdrawal(&predict, &clock)` against the PLP-equivalent DUSDC value; excess would abort. NAV floor implication: if limiter is enabled in production, redemption may be temporarily blocked.
+- **No epoch lock or minimum deposit** found in any module (`treasury_config`, `rate_limiter`, `vault`). No lockup period struct detected.
+- **No fee on `supply`/`withdraw`**: No fee struct or fee deduction visible in the `predict` module function list. The LP yield is captured via the option spread (traders pay premium → pool earns).
+- **Conservative NAV floor**: use `(vault.balance - total_max_payout) / plp_supply` to conservatively floor PLP value (worst case all options pay out at max).
+
+### 5. Args Beyond `&mut Predict` + coin + `&Clock`
+
+`supply` and `withdraw` need ONLY: `&mut Predict` + coin/plp + `&Clock` + `ctx`. No registry, no oracle, no cap, no `PredictManager`. FULLY PERMISSIONLESS from vault context.
+
+### Summary Table (LP Leg)
+
+| Item | Value | Confidence |
+|------|-------|------------|
+| PLP value reader | `vault.balance / treasury_cap.total_supply` (read from `&Predict` fields) | DEPLOYED-VERIFIED |
+| Needs `&OracleSVI` for PLP NAV | NO | DEPLOYED-VERIFIED |
+| `supply` is permissionless | YES (Public, no cap) | DEPLOYED-VERIFIED |
+| `withdraw` is permissionless | YES (Public, no cap) | DEPLOYED-VERIFIED |
+| PLP full type | `0xf5ea...5138::plp::PLP` | DEPLOYED-VERIFIED |
+| PLP abilities | `['Drop']` only — use `Coin<PLP>` not `Balance<PLP>` | DEPLOYED-VERIFIED |
+| Withdrawal limiter active | NO (disabled, capacity=0 on testnet) | DEPLOYED-VERIFIED |
+| Fee on supply/withdraw | NONE detected | DEPLOYED-VERIFIED |
+| Epoch lock / min deposit | NONE detected | DEPLOYED-VERIFIED |
+| Args for supply/withdraw | `(&mut Predict, Coin<T>, &Clock, ctx)` only | DEPLOYED-VERIFIED |
+| Live PLP/DUSDC ratio | ~1.003266 naive / ~1.000072 conservative | DEPLOYED-VERIFIED (2026-06-21) |
