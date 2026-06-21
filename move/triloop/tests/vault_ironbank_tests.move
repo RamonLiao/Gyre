@@ -23,7 +23,7 @@ fun nav_with_includes_ironbank_value() {
     let mut sc = ts::begin(@0xA);
     let mut v = new_vault(&mut sc);
     // idle 0 + injected iron_bank value 5_000 => NAV 5_000
-    assert!(vault::current_nav_with(&v, 5_000) == 5_000, 0);
+    assert!(vault::current_nav_with(&v, 5_000, 0) == 5_000, 0);
     assert!(vault::current_nav(&v) == 0, 1); // back-compat: value=0
     ts::return_shared(v);
     sc.end();
@@ -34,10 +34,10 @@ fun deposit_prices_off_ironbank_value_no_dilution() {
     let mut sc = ts::begin(@0xA);
     let mut v = new_vault(&mut sc);
     // seed: first deposit 10_000 idle, value 0 -> total_shares 10_000 (incl dead)
-    let s1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
+    let s1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, 0, sc.ctx());
     // now iron_bank holds 10_000 of value (idle moved to pool conceptually);
     // a 10_000 deposit at NAV=10_000(value)+0(idle) must mint ~ (10_000*10_000)/10_000 shares.
-    let s2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 10_000, sc.ctx());
+    let s2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 10_000, 0, sc.ctx());
     // second depositor must NOT get more shares than the seeder's economic stake (no dilution).
     assert!(coin::value(&s2) <= coin::value(&s1), 0);
     coin::burn_for_testing(s1);
@@ -50,7 +50,7 @@ fun deposit_prices_off_ironbank_value_no_dilution() {
 fun idle_move_conserves_balance() {
     let mut sc = ts::begin(@0xA);
     let mut v = new_vault(&mut sc);
-    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, 0, sc.ctx());
     coin::burn_for_testing(s);
     assert!(vault::idle_value(&v) == 10_000, 0);
     let out = vault::take_idle(&mut v, 4_000);
@@ -91,7 +91,7 @@ fun rebalance_blocked_when_killed() {
 fun monkey_take_more_than_idle() {
     let mut sc = ts::begin(@0xA);
     let mut v = new_vault(&mut sc);
-    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(1_000, sc.ctx()), 0, sc.ctx());
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(1_000, sc.ctx()), 0, 0, sc.ctx());
     coin::burn_for_testing(s);
     let out = vault::take_idle(&mut v, 5_000); // > idle -> abort
     balance::destroy_for_testing(out);
@@ -104,7 +104,7 @@ fun monkey_nav_with_u64_max_value_no_overflow() {
     let mut sc = ts::begin(@0xA);
     let v = new_vault(&mut sc);
     // u128 accumulation in nav::live_nav must not overflow at u64 max injected value.
-    let n = vault::current_nav_with(&v, 18_446_744_073_709_551_615);
+    let n = vault::current_nav_with(&v, 18_446_744_073_709_551_615, 0);
     assert!(n == 18_446_744_073_709_551_615, 0);
     ts::return_shared(v);
     sc.end();
@@ -116,7 +116,7 @@ fun monkey_withdraw_zero_shares() {
     let mut sc = ts::begin(@0xA);
     let mut v = new_vault(&mut sc);
     let empty = coin::zero<SHARE>(sc.ctx());
-    let out = vault::withdraw(&mut v, empty, 0, sc.ctx());
+    let out = vault::withdraw(&mut v, empty, 0, 0, sc.ctx());
     coin::burn_for_testing(out);
     ts::return_shared(v);
     sc.end();

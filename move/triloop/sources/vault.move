@@ -58,13 +58,14 @@ public fun create<Quote, Sleeve>(treasury: TreasuryCap<SHARE>, ctx: &mut TxConte
 public(package) fun current_nav_with<Quote, Sleeve>(
     vault: &Vault<Quote, Sleeve>,
     ironbank_value: u64,
+    predict_value: u64,
 ): u128 {
-    nav::live_nav(balance::value(&vault.idle), ironbank_value, 0, 0, 0)
+    nav::live_nav(balance::value(&vault.idle), ironbank_value, 0, predict_value, 0)
 }
 
-/// Idle-only NAV (iron_bank value 0). Used pre-install and by pure queries.
+/// Idle-only NAV (iron_bank value 0, predict value 0). Used pre-install and by pure queries.
 public fun current_nav<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>): u128 {
-    current_nav_with(vault, 0)
+    current_nav_with(vault, 0, 0)
 }
 
 public fun total_shares<Q, S>(v: &Vault<Q, S>): u64 { v.total_shares }
@@ -127,13 +128,14 @@ public(package) fun deposit<Quote, Sleeve>(
     vault: &mut Vault<Quote, Sleeve>,
     payment: Coin<Quote>,
     ironbank_value: u64,
+    predict_value: u64,
     ctx: &mut TxContext,
 ): Coin<SHARE> {
     assert!(vault.version == VERSION, errors::wrong_version());
     assert!(!is_killed(vault), errors::kill_switch());
 
     let amount = coin::value(&payment);
-    let pre_nav = current_nav_with(vault, ironbank_value);
+    let pre_nav = current_nav_with(vault, ironbank_value, predict_value);
 
     let lp_shares = if (vault.total_shares == 0) {
         let s = nav::shares_for_deposit(amount, 0, pre_nav); // amount - DEAD_SHARES
@@ -148,7 +150,7 @@ public(package) fun deposit<Quote, Sleeve>(
     };
 
     balance::join(&mut vault.idle, coin::into_balance(payment));
-    vault.nav_checkpoint = current_nav_with(vault, ironbank_value);
+    vault.nav_checkpoint = current_nav_with(vault, ironbank_value, predict_value);
     coin::mint(&mut vault.share_treasury, lp_shares, ctx)
 }
 
@@ -158,20 +160,38 @@ public(package) fun withdraw<Quote, Sleeve>(
     vault: &mut Vault<Quote, Sleeve>,
     shares: Coin<SHARE>,
     ironbank_value: u64,
+    predict_value: u64,
     ctx: &mut TxContext,
 ): Coin<Quote> {
     assert!(vault.version == VERSION, errors::wrong_version());
     let s = coin::value(&shares);
     assert!(s > 0, errors::zero_shares());
 
-    let pre_nav = current_nav_with(vault, ironbank_value);
+    let pre_nav = current_nav_with(vault, ironbank_value, predict_value);
     let payout = nav::assets_for_withdraw(s, vault.total_shares, pre_nav);
     vault.total_shares = vault.total_shares - s;
     coin::burn(&mut vault.share_treasury, shares);
 
     let out = balance::split(&mut vault.idle, payout);
-    vault.nav_checkpoint = current_nav_with(vault, ironbank_value);
+    vault.nav_checkpoint = current_nav_with(vault, ironbank_value, predict_value);
     coin::from_balance(out, ctx)
+}
+
+/// Move `amount` out of sleeve for a rebalance into the Predict leg. `public(package)`:
+/// only triloop::predict (adapter) moves sleeve funds.
+public(package) fun take_sleeve<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    amount: u64,
+): Balance<Sleeve> {
+    balance::split(&mut vault.sleeve, amount)
+}
+
+/// Return funds from the Predict leg back to sleeve.
+public(package) fun return_sleeve<Quote, Sleeve>(
+    vault: &mut Vault<Quote, Sleeve>,
+    funds: Balance<Sleeve>,
+) {
+    balance::join(&mut vault.sleeve, funds);
 }
 
 public fun kill<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
