@@ -186,3 +186,116 @@ margin pkg `0xd6a42f4d…` (published-at), original `0xb8620c24…`, MarginRegis
 7. ✅ LP withdraw all → ~3 SUI back to LP; vault left with dead-share dust.
 
 **Conclusion:** stub ABI matches deployed pkg; exact-NAV anti-forgery + pool-pinning + one-time install + StrategistCap gating + actual-amount events all work on real chain; real iron_bank lending yield earned. **iron_bank leg DONE.** (Re-pin IDs before any future on-chain run; SUI pool is a stand-in — production target is `MarginPool<DBUSDC>` `0xf08568da…`.)
+
+---
+
+## 2026-06-21 — Plan 2b §0b BLOCKING verification (Predict leg, live testnet RPC, NO code)
+
+_All facts DEPLOYED-VERIFIED (sui 1.73.1, testnet) unless marked._
+
+### 🚨 CUSTODY VERDICT: M1 — GATE ESCALATION, DESIGN BRANCH NEEDED
+
+**Predict is M1 (NOT trustless).** A shared Vault cannot be `ctx.sender()` for `predict::mint`/`redeem`. The deployed testnet package does not expose a cap-proof delegation path. See detail below and full report at `.superpowers/sdd/task-0-report.md`.
+
+### Package + Shared Object IDs (deployed-verified)
+
+| Object | Full ID |
+|--------|---------|
+| Predict package | `0xf5ea2b3749c65d6e56507cc35388719aadb28f9cab873696a2f8687f5c785138` |
+| Predict shared `Predict` object | `0xc8736204d12f0a7277c86388a68bf8a194b0a14c5538ad13f22cbd8e2a38028a` (iv 829857685) |
+| balance_manager dep pkg | `0xfb28c4cbc6865bd1c897d26aecbe1f8792d1509a20ffec692c800660cbec6982` |
+| DUSDC coin type | `0xe95040085976bfd54a1a07225cd46c8a2b4e8e2b6732f140a0fc49850ba73e1a::dusdc::DUSDC` |
+
+DUSDC confirmed from `Predict.treasury_config.accepted_quotes` on-chain.
+
+### Architecture Divergence from June 1 Spec
+
+The deployed testnet Predict package is a **MATERIALLY DIFFERENT** version from what `docs/specs/2026-06-01-verified-protocol-api.md` documented (which was from `MystenLabs/deepbookv3 main` source). Key differences:
+
+- NO `expiry_market` module — replaced by `predict` module (AMM LP vault model)
+- ONE shared `Predict` object (AMM) instead of per-expiry `ExpiryMarket` objects
+- No `PythSource` parameter — oracle is `OracleSVI` (on-chain SVI model, NOT real-time Pyth)
+- No `lower_strike/higher_strike/leverage` in `mint` — uses `MarketKey{oracle_id,expiry,strike,direction}` for binary options, `RangeKey{oracle_id,expiry,lower_strike,higher_strike}` for ranges
+- `redeem_permissionless` IS a real separate function (not just a dispatch branch) — CONFIRMED
+
+### Key Struct Abilities (deployed-verified)
+
+| Struct | Abilities |
+|--------|-----------|
+| `predict::Predict` | `Key` only |
+| `predict_manager::PredictManager` | `Key` ONLY — **NO store** |
+| `oracle::OracleSVI` | `Key` |
+| `oracle::OracleSVICap` | `Store, Key` |
+| `market_key::MarketKey` | `Copy, Drop, Store` |
+| `range_key::RangeKey` | `Copy, Drop, Store` |
+| `plp::PLP` | `Drop` only |
+| `balance_manager::TradeCap` (0xfb28) | `Store, Key` |
+
+`PredictManager` wraps `BalanceManager + DepositCap + WithdrawCap` (from 0xfb28 balance_manager) internally. No getter exposes these caps outside the predict package.
+
+### Real Signatures (deployed-verified)
+
+```
+// OPEN binary option — draws from manager internal balance
+// auth: ctx.sender() == manager.owner (inferred — no external cap param)
+predict::mint(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: MarketKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+
+// OPEN range option
+predict::mint_range(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: RangeKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+
+// CLOSE — OWNER-ONLY (live market), PERMISSIONLESS (settled market — separate fn)
+predict::redeem(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: MarketKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+predict::redeem_permissionless(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: MarketKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+predict::redeem_range(predict: &mut Predict, manager: &mut PredictManager, oracle: &OracleSVI,
+    key: RangeKey, quantity: u64, clock: &Clock, ctx: &mut TxContext)
+
+// FUND manager (OWNER-ONLY, but deposit_permissionless is public — anyone can fund)
+predict_manager::deposit(manager: &mut PredictManager, coin: Coin<T>, ctx: &TxContext)
+predict_manager::deposit_permissionless(manager: &mut PredictManager, coin: Coin<T>, ctx: &TxContext)
+
+// WITHDRAW from manager (OWNER-ONLY)
+predict_manager::withdraw(manager: &mut PredictManager, amount: u64, ctx: &mut TxContext) -> Coin<T>
+
+// LP supply (permissionless — ANYONE including vault can call)
+predict::supply<T>(predict: &mut Predict, coin: Coin<T>, clock: &Clock, ctx: &mut TxContext) -> Coin<PLP>
+predict::withdraw<T>(predict: &mut Predict, plp: Coin<PLP>, clock: &Clock, ctx: &mut TxContext) -> Coin<T>
+```
+
+### Floor Reader
+
+No `&PythSource` required. Floor reads from `&OracleSVI` only:
+
+- `oracle::is_settled(&OracleSVI) -> bool`
+- `oracle::settlement_price(&OracleSVI) -> Option<u64>` — None until settled
+- `oracle::forward_price(&OracleSVI) -> u64` — current stored forward price
+- `oracle::timestamp(&OracleSVI) -> u64` — last update time (for staleness check vs `&Clock`)
+- `predict_manager::position(&manager, key) -> u64` — quantity held
+- `predict_manager::range_position(&manager, key) -> u64` — range quantity held
+
+**Conservative floor formula**: for all open positions, floor = 0 (binary options and range options can expire worthless). For settled positions: compute payout from settlement_price and strike(s).
+
+### DUSDC Funding Path
+
+- Vault can fund a keeper's PredictManager via `deposit_permissionless` (no owner check)
+- Vault can also participate as LP via `predict::supply<DUSDC>` → `Coin<PLP>` (fully permissionless)
+- BUT: `mint` (directional trading) requires keeper EOA ownership of PredictManager
+- After permissionless `redeem_permissionless`, keeper must call `withdraw` (owner-only) to extract DUSDC
+
+### Custody Conflict with iron_bank
+
+Iron_bank leg = TRUSTLESS (Vault holds `SupplierCap has key,store`)
+Predict leg = M1 (Vault cannot own/drive PredictManager)
+
+**Design branch decision required before Plan 2b code:**
+
+1. **M1-accept**: keeper EOA owns PredictManager; vault pins ID; trust = StrategistCap multisig
+2. **LP-supply-only**: vault supplies DUSDC as LP (permissionless); yield without directional exposure
+3. **M3-drop**: drop Predict directional trading from trustless core
+
+### Progress.md Conflict Resolution
+
+The June 16 "CUSTODY WALL" entry claimed `PredictTradeCap/DepositCap/WithdrawCap are key,store; generate_proof_as_trader→proof drives mint/redeem`. This is WRONG for the deployed testnet package. The June 1 `verified-protocol-api.md` was correct about the custody model (no cap delegation for trading), even though its ABI signatures were from a different source version. Both should be considered superseded by this deployed-verified verification.
