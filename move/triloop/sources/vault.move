@@ -52,10 +52,19 @@ public fun create<Quote, Sleeve>(treasury: TreasuryCap<SHARE>, ctx: &mut TxConte
     transfer::public_transfer(StrategistCap { id: object::new(ctx) }, ctx.sender());
 }
 
-/// Conservative live NAV. 1b: idle Quote only — protocol legs (iron_bank value,
-/// payoff_floor, sleeve, margin debt) are 0 until Plan 2 wires them.
+/// Conservative live NAV with an externally-read iron_bank value injected.
+/// `public(package)`: only triloop::ironbank (after reading the real &MarginPool)
+/// supplies a non-zero value; keeps vault dependency-free.
+public(package) fun current_nav_with<Quote, Sleeve>(
+    vault: &Vault<Quote, Sleeve>,
+    ironbank_value: u64,
+): u128 {
+    nav::live_nav(balance::value(&vault.idle), ironbank_value, 0, 0, 0)
+}
+
+/// Idle-only NAV (iron_bank value 0). Used pre-install and by pure queries.
 public fun current_nav<Quote, Sleeve>(vault: &Vault<Quote, Sleeve>): u128 {
-    nav::live_nav(balance::value(&vault.idle), 0, 0, 0, 0)
+    current_nav_with(vault, 0)
 }
 
 public fun total_shares<Q, S>(v: &Vault<Q, S>): u64 { v.total_shares }
@@ -83,16 +92,17 @@ public(package) fun end_loop<Q, S>(v: &mut Vault<Q, S>) {
 
 /// Permissionless LP deposit. Prices off pre-deposit conservative NAV; first
 /// deposit locks DEAD_SHARES (anti-inflation bootstrap). Returns LP shares.
-public fun deposit<Quote, Sleeve>(
+public(package) fun deposit<Quote, Sleeve>(
     vault: &mut Vault<Quote, Sleeve>,
     payment: Coin<Quote>,
+    ironbank_value: u64,
     ctx: &mut TxContext,
 ): Coin<SHARE> {
     assert!(vault.version == VERSION, errors::wrong_version());
     assert!(!is_killed(vault), errors::kill_switch());
 
     let amount = coin::value(&payment);
-    let pre_nav = current_nav(vault);
+    let pre_nav = current_nav_with(vault, ironbank_value);
 
     let lp_shares = if (vault.total_shares == 0) {
         let s = nav::shares_for_deposit(amount, 0, pre_nav); // amount - DEAD_SHARES
@@ -107,28 +117,29 @@ public fun deposit<Quote, Sleeve>(
     };
 
     balance::join(&mut vault.idle, coin::into_balance(payment));
-    vault.nav_checkpoint = current_nav(vault);
+    vault.nav_checkpoint = current_nav_with(vault, ironbank_value);
     coin::mint(&mut vault.share_treasury, lp_shares, ctx)
 }
 
 /// Permissionless LP withdraw. Round-down payout from conservative NAV; never
 /// paused (allowed even when Killed) so LPs can always exit.
-public fun withdraw<Quote, Sleeve>(
+public(package) fun withdraw<Quote, Sleeve>(
     vault: &mut Vault<Quote, Sleeve>,
     shares: Coin<SHARE>,
+    ironbank_value: u64,
     ctx: &mut TxContext,
 ): Coin<Quote> {
     assert!(vault.version == VERSION, errors::wrong_version());
     let s = coin::value(&shares);
     assert!(s > 0, errors::zero_shares());
 
-    let pre_nav = current_nav(vault);
+    let pre_nav = current_nav_with(vault, ironbank_value);
     let payout = nav::assets_for_withdraw(s, vault.total_shares, pre_nav);
     vault.total_shares = vault.total_shares - s;
     coin::burn(&mut vault.share_treasury, shares);
 
     let out = balance::split(&mut vault.idle, payout);
-    vault.nav_checkpoint = current_nav(vault);
+    vault.nav_checkpoint = current_nav_with(vault, ironbank_value);
     coin::from_balance(out, ctx)
 }
 

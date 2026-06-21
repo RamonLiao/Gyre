@@ -40,7 +40,7 @@ fun first_deposit_locks_dead_shares() {
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
 
     let pay = coin::mint_for_testing<USDC>(10_000, sc.ctx());
-    let shares = vault::deposit(&mut v, pay, sc.ctx());
+    let shares = vault::deposit(&mut v, pay, 0, sc.ctx());
     // LP gets amount - 1000 dead shares; total_shares = amount.
     assert!(coin::value(&shares) == 9_000, 0);
     assert!(vault::total_shares(&v) == 10_000, 1);
@@ -59,9 +59,9 @@ fun second_deposit_priced_off_nav_round_down() {
     sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
 
-    let d1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let d1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
     // NAV now = idle 10_000, total_shares 10_000 → 1:1. Deposit 3_333:
-    let d2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(3_333, sc.ctx()), sc.ctx());
+    let d2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(3_333, sc.ctx()), 0, sc.ctx());
     assert!(coin::value(&d2) == 3_333, 0); // 3333 * 10000 / 10000
     assert!(vault::total_shares(&v) == 13_333, 1);
 
@@ -79,9 +79,9 @@ fun withdraw_returns_proportional_quote() {
     sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
 
-    let shares = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let shares = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
     // burn 9_000 LP shares: payout = 9000 * 10000 / 10000 = 9000.
-    let out = vault::withdraw(&mut v, shares, sc.ctx());
+    let out = vault::withdraw(&mut v, shares, 0, sc.ctx());
     assert!(coin::value(&out) == 9_000, 0);
     assert!(vault::total_shares(&v) == 1_000, 1); // only dead shares remain
     assert!(vault::idle_value(&v) == 1_000, 2);
@@ -99,9 +99,9 @@ fun withdraw_zero_shares_aborts() {
     vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
     sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
-    let _seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let _seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
     let empty = coin::zero<triloop::share::SHARE>(sc.ctx());
-    let out = vault::withdraw(&mut v, empty, sc.ctx());
+    let out = vault::withdraw(&mut v, empty, 0, sc.ctx());
     coin::burn_for_testing(out);
     coin::burn_for_testing(_seed);
     ts::return_shared(v);
@@ -115,11 +115,11 @@ fun withdraw_allowed_when_killed() {
     vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
     sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
-    let shares = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let shares = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
 
     let cap = sc.take_from_sender<vault::AdminCap>();
     vault::kill(&cap, &mut v);
-    let out = vault::withdraw(&mut v, shares, sc.ctx()); // must NOT abort
+    let out = vault::withdraw(&mut v, shares, 0, sc.ctx()); // must NOT abort
     assert!(coin::value(&out) == 9_000, 0);
 
     coin::burn_for_testing(out);
@@ -154,7 +154,7 @@ fun deposit_aborts_when_killed() {
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
     let cap = sc.take_from_sender<vault::AdminCap>();
     vault::kill(&cap, &mut v);
-    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
     coin::burn_for_testing(s);
     sc.return_to_sender(cap);
     ts::return_shared(v);
@@ -169,7 +169,7 @@ fun deposit_aborts_on_version_mismatch() {
     sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
     vault::set_version_for_testing(&mut v, 999); // simulate post-upgrade stale entry
-    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), sc.ctx());
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(10_000, sc.ctx()), 0, sc.ctx());
     coin::burn_for_testing(s);
     ts::return_shared(v);
     sc.end();
@@ -201,7 +201,7 @@ fun first_deposit_below_dead_shares_aborts() {
     sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
     let bad = coin::mint_for_testing<USDC>(1_000, sc.ctx()); // == DEAD_SHARES, not >
-    let s = vault::deposit(&mut v, bad, sc.ctx());
+    let s = vault::deposit(&mut v, bad, 0, sc.ctx());
     coin::burn_for_testing(s);
     ts::return_shared(v);
     sc.end();
@@ -216,9 +216,9 @@ fun roundtrip_never_profits_lp() {
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
 
     // First LP seeds; second LP deposits then immediately withdraws.
-    let seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(1_000_000, sc.ctx()), sc.ctx());
-    let s2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(777_777, sc.ctx()), sc.ctx());
-    let back = vault::withdraw(&mut v, s2, sc.ctx());
+    let seed = vault::deposit(&mut v, coin::mint_for_testing<USDC>(1_000_000, sc.ctx()), 0, sc.ctx());
+    let s2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(777_777, sc.ctx()), 0, sc.ctx());
+    let back = vault::withdraw(&mut v, s2, 0, sc.ctx());
     // Conservative NAV + round-down: round-tripper can never extract more than they put in.
     assert!(coin::value(&back) <= 777_777, 0);
 
@@ -238,8 +238,8 @@ fun prop_total_shares_tracks_supply(a: u64, b: u64) {
     sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
 
-    let c1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d1, sc.ctx()), sc.ctx());
-    let c2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d2, sc.ctx()), sc.ctx());
+    let c1 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d1, sc.ctx()), 0, sc.ctx());
+    let c2 = vault::deposit(&mut v, coin::mint_for_testing<USDC>(d2, sc.ctx()), 0, sc.ctx());
     // total_shares == LP coins held + dead shares == coin supply.
     let supply = coin::value(&c1) + coin::value(&c2) + 1_000;
     assert!(vault::total_shares(&v) == supply, 0);
