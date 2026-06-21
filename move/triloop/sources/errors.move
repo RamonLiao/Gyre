@@ -15,7 +15,9 @@ const EFeeBoundExceeded: u64 = 12;
 const ELeverageBoundExceeded: u64 = 13;
 const EInsufficientBuffer: u64 = 14;
 const EWrongVersion: u64 = 15;
+const ECapAlreadyInstalled: u64 = 16;
 const EAlreadySettled: u64 = 17;
+const ENoSupplierCap: u64 = 18;
 
 public fun wrong_state(): u64 { EWrongState }
 public fun leverage_exceeded(): u64 { ELeverageExceeded }
@@ -32,4 +34,6 @@ public fun fee_bound_exceeded(): u64 { EFeeBoundExceeded }
 public fun leverage_bound_exceeded(): u64 { ELeverageBoundExceeded }
 public fun insufficient_buffer(): u64 { EInsufficientBuffer }
 public fun wrong_version(): u64 { EWrongVersion }
+public fun cap_already_installed(): u64 { ECapAlreadyInstalled }
 public fun already_settled(): u64 { EAlreadySettled }
+public fun no_supplier_cap(): u64 { ENoSupplierCap }
