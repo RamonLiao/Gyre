@@ -1,6 +1,7 @@
 #[test_only]
 module triloop::vault_ironbank_tests;
 
+use sui::balance;
 use sui::coin;
 use sui::test_scenario as ts;
 use triloop::vault::{Self, Vault};
@@ -83,4 +84,40 @@ fun rebalance_blocked_when_killed() {
     vault::assert_rebalanceable(&v); // must abort
     ts::return_to_address(@0xA, admin);
     abort 99
+}
+
+#[test]
+#[expected_failure] // balance::split aborts: take_idle more than idle
+fun monkey_take_more_than_idle() {
+    let mut sc = ts::begin(@0xA);
+    let mut v = new_vault(&mut sc);
+    let s = vault::deposit(&mut v, coin::mint_for_testing<USDC>(1_000, sc.ctx()), 0, sc.ctx());
+    coin::burn_for_testing(s);
+    let out = vault::take_idle(&mut v, 5_000); // > idle -> abort
+    balance::destroy_for_testing(out);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+fun monkey_nav_with_u64_max_value_no_overflow() {
+    let mut sc = ts::begin(@0xA);
+    let v = new_vault(&mut sc);
+    // u128 accumulation in nav::live_nav must not overflow at u64 max injected value.
+    let n = vault::current_nav_with(&v, 18_446_744_073_709_551_615);
+    assert!(n == 18_446_744_073_709_551_615, 0);
+    ts::return_shared(v);
+    sc.end();
+}
+
+#[test]
+#[expected_failure(abort_code = 5)] // EZeroShares: withdraw payout 0 path / zero shares guard
+fun monkey_withdraw_zero_shares() {
+    let mut sc = ts::begin(@0xA);
+    let mut v = new_vault(&mut sc);
+    let empty = coin::zero<SHARE>(sc.ctx());
+    let out = vault::withdraw(&mut v, empty, 0, sc.ctx());
+    coin::burn_for_testing(out);
+    ts::return_shared(v);
+    sc.end();
 }
