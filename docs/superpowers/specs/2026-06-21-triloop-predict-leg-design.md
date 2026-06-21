@@ -30,6 +30,9 @@ These cannot both be true on the deployed package. Per the 2026-06-16 lesson ("v
 1. **Custody resolution:** Do `PredictTradeCap`/`DepositCap`/`WithdrawCap` really have `key+store` on the *deployed testnet* predict package? Does `generate_proof_as_trader(cap)` (or equivalent) let a non-owner drive `mint`/`redeem`? → decides **trustless (vault holds caps)** vs **M1 keeper-EOA fallback**.
 2. **Pinned signatures + IDs:** real `expiry_market::mint` / `redeem` signatures, `MarketOracle` / `ExpiryMarket` / `PredictManager` types, testnet package + shared-object IDs, DUSDC coin type.
 3. **Floor readability:** confirm the worst-case redeemable value is computable from on-chain state — which fn/field (`strike_exposure`, `MarketOracle`, `allocated_capital`, position record). If no direct reader exists, define the floor formula from strikes + oracle and confirm each input is on-chain readable.
+4. **Floor price source (A-5):** confirm whether the worst-case floor reads `MarketOracle`'s stored price (+ its timestamp for the `EOracleStale` check) or requires a live `&PythSource`. If live Pyth is required, `position_floor_value` and the NAV read path gain a `&PythSource` arg + Pyth-freshness gating, not just a `&Clock` check.
+
+**Live-RPC note (A-7, Protocol 126):** JSON-RPC is deprecated (Quorum Driver disabled; permanent deactivation 2026-07-31). The §0b verification and the e2e script should use gRPC/GraphQL where practical to avoid breakage near the deadline.
 
 Output → `move-notes.md` "Plan 2b §0b". **GATE:** if the cap-proof model is absent on the deployed package, STOP — custody falls back to M1 keeper-EOA, which conflicts with the iron_bank trustless model; surface to the user as a design-branch decision (Rule 7/12) before proceeding to code.
 
@@ -44,16 +47,22 @@ An open leveraged range position can lose principal, so valuing it at cost over-
 ## 4. Components (four layers, mirror Plan 2a)
 
 ### 4.1 `triloop::predict_adapter` — SOLE import site for the predict package
-Mirror of `ironbank_adapter`. Stores Predict caps (or, under M1, the manager handle) in dynamic fields on the vault UID so the external types never appear in `vault.move`. NOT Move-unit-testable — build + TS e2e only.
-- df keys: `CapKey` (vault-custodied caps), `MarketKey` (pinned market + manager IDs, mirror of `PoolKey`).
-- `public(package)` fns:
-  - `install(...)` — one-time; aborts `ECapAlreadyInstalled`. Pins market/manager IDs.
-  - `open(coin: Coin<Sleeve>, lower_strike, higher_strike, quantity, leverage, market, manager, oracle, pyth, config, clock, ctx)` — `expiry_market::mint`.
-  - `settle(market, manager, …, order_id, clock, ctx): Coin<Sleeve>` — `redeem` settled branch (permissionless).
-  - `position_floor_value(vault_uid, market, oracle, clock): u64` — oracle-derived worst-case value; `assert_oracle_fresh` (`EOracleStale`); 0 when no position.
+Mirror of `ironbank_adapter`. Stores Predict caps in dynamic fields on the vault UID so the external types never appear in `vault.move`. NOT Move-unit-testable — build + TS e2e only.
+
+**A-2 (M1 branch):** `PredictManager` is `key`-only (NO `store`) → it can NEVER be stored in a df. Under both custody models the manager is a shared object passed as a `&mut` PTB arg; the vault only **pins its ID** (`MarketKey`). The trustless branch additionally stores the delegation caps (which §0b must confirm are `key+store`); the M1 branch stores no external object, only the pinned IDs + the keeper-EOA trust assumption.
+
+**A-1 (order_id persistence):** `expiry_market::mint` returns `order_id: u256`. A shared vault cannot keep it on the stack across PTBs, so `open` writes the `order_id` into a `PositionKey` df; `settle` and `position_floor_value` read it; `settle` removes it. Without this the leg cannot close or value what it opened.
+
+- df keys: `CapKey` (vault-custodied delegation caps, trustless branch only), `MarketKey` (pinned market + manager IDs, mirror of `PoolKey`), `PositionKey` (open position `order_id`).
+- `public(package)` fns (all `public(package)`, NEVER `entry` — A-3 / Protocol 124 potato rule + P126 entry-arg rule):
+  - `install(...)` — one-time; aborts `ECapAlreadyInstalled`. Pins market/manager IDs. (Gated at the business layer by `&AdminCap` — A-4.)
+  - `open(coin: Coin<Sleeve>, lower_strike, higher_strike, quantity, leverage, market, manager, oracle, pyth, config, clock, ctx)` — `expiry_market::mint`; aborts `EPredictPositionExists` if a `PositionKey` already exists (A-6: one position per market this slice); writes `order_id` to `PositionKey`.
+  - `settle(market, manager, …, clock, ctx): Coin<Sleeve>` — reads `order_id` from `PositionKey`, `redeem` settled branch (permissionless), removes `PositionKey`.
+  - `position_floor_value(vault_uid, market, oracle, [pyth,] clock): u64` — oracle-derived worst-case value for the pinned `order_id`; `assert_oracle_fresh` (`EOracleStale`); 0 when no `PositionKey`. (Pyth arg conditional on §0b A-5.)
   - `has_position(vault_uid): bool`, `assert_market(...)` → `EWrongMarket` on every read/open/settle (mirror `assert_pool`).
 
 ### 4.2 `triloop::predict` — business layer (mirror `ironbank.move`)
+- `install_predict_caps<Q,S>(_: &AdminCap, …)` — admin one-time install, delegates to `adapter::install` (A-4, mirror of `ironbank::install_supplier_cap`).
 - `deposit<Q,S>` / `withdraw<Q,S>` — read floored predict value (0 pre-install), forward to vault pricing.
 - `open_position<Q,S>(_: &StrategistCap, …)` — `assert_rebalanceable`; `take_sleeve`; mint; emit `PredictOpened`.
 - `settle_position<Q,S>(…)` — settled-branch redeem; `return_sleeve`/`return_idle`; emit `PredictSettled`.
