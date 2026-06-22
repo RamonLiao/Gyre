@@ -501,3 +501,47 @@ predict.treasury_cap.total_supply.value  // field access — private
 **KEY RISK — e2e NOT run on-chain (external blocker, NOT a code defect).** Task 6 testnet publish is BLOCKED by Sui-rev skew: testnet upgraded to framework v52 (`718ae563`); `deepbook_margin@margin-testnet` (the iron_bank leg's dep) still pins old rev `041c5f2b`; triloop source uses `df::exists` (v52-only, vs old `df::exists_`) so it can't compile at the old rev, and old-rev bytecode is rejected by live v52. Confirmed unfixable our side (spike task-6b) — needs MystenLabs to rebuild `margin-testnet` @ v52. iron_bank's OWN e2e (`79a800c`) was proven BEFORE the upgrade so that linkage stands; the **predict stub↔deployed linkage is unproven on-chain** (the e2e script `scripts/e2e/predict-roundtrip.sh` is written + committed, ready to run once upstream moves). RESIDUAL RISK same shape as 2a's "stub ABI must match real pkg — only e2e confirms," but here the e2e can't yet run.
 
 **Carry-forwards → Plan 2c:** unified multi-leg NAV (remove the one-leg fence); directional Predict (`predict::mint`/`mint_range`, M1 keeper-EOA); margin leg + real `record_and_check` refs; governance-tunable MARK_CAP_BPS/MAX_MARK_AGE_MS; re-run the predict e2e once `margin-testnet` is rebuilt @ v52.
+
+---
+
+# Plan 2c — Slice A — Unified multi-leg NAV — EXECUTED (2026-06-22, branch `plan-sliceA-unified-nav`)
+
+**Purpose:** Replace the one-leg-per-vault fence (ELegConflict=23) with a unified multi-leg NAV that reads both iron_bank and predict legs simultaneously. Introduce governance-tunable risk limits (max_leverage_bps, ltv_limit_bps) snapshotted at loop open so mid-run governance changes can't retroactively affect in-flight positions.
+
+**Modules touched:**
+- `triloop::lp` — NEW: unified LP entry point (`deposit`, `withdraw`) replacing per-leg wrappers; build+e2e-only (imports DeepBook/margin/predict external types; no unit-testable path without live packages)
+- `triloop::vault` — added `max_leverage_bps`/`ltv_limit_bps` fields to `Vault` struct; `create` gains 2 new params; `set_risk_limits` (StrategistCap); `current_nav_with` callsite annotated with named-arg comments (`/* payoff_floor */ 0` and `/* margin_debt */ 0`)
+- `triloop::positions` — `record_and_check` reads snapshotted limits from `LoopPosition`; `finalize_loop` calls `bump_epoch`; removed per-leg wrapper fns
+- `triloop::ironbank` — updated to call unified `current_nav_with`
+- `triloop::predict` — updated to call unified `current_nav_with`
+- `triloop::errors` — added `EInvalidLimit=24`; removed `ELegConflict=23`
+
+**Chain constraints:**
+
+**F1 — Testnet: redeploy-fresh, NO in-place upgrade.** The `Vault` struct gained 2 fields (`max_leverage_bps`, `ltv_limit_bps`). On Sui, published key-structs (structs with `key` ability) cannot have their field set changed via `upgrade` — the upgrade validator rejects it. This package was testnet-only and `margin-testnet` was never published successfully due to the Sui v52 external blocker (Plan 2b Task 6b), so there is no live state to migrate. Deployment path = `sui client publish` (fresh publish) + re-create vaults. `df::remove` / df-migrate approach deferred to mainnet-hardening phase.
+
+**F7 — NAV callsite comments.** `nav::live_nav` positional zeros now annotated: `/* payoff_floor */ 0` (directional predict leg, Slice C) and `/* margin_debt */ 0` (margin leg, Slice B). Values unchanged.
+
+**F8 — Epoch-reader audit.** `grep -rn "\.epoch\|epoch(" sources/` result:
+- `positions.move:51` — ONLY `==` comparison: `assert!(pos.epoch == vault::epoch(vault), ...)` in `record_and_check`. Correct and intentional.
+- `positions.move:31`, `ironbank.move:58/78`, `predict.move:28/42/57` — all read-only stamps at open (`let epoch = vault::epoch(vault)`). No other equality comparisons.
+- `vault.move:88` — accessor; `vault.move:113` — increment in `bump_epoch`; `vault.move:256` — test helper.
+- **Conclusion:** epoch gating is sound. No rogue comparisons found.
+
+**Risk limits — CF-5 disposition (FIXED + hardened):**
+- Limits stored in `Vault` (governance-settable via `set_risk_limits`); must satisfy 0 < x ≤ 10_000 or abort EInvalidLimit=24.
+- At `open_loop_begin`, limits are **snapshotted into `LoopPosition`** so governance changes mid-position are harmless.
+- `record_and_check` validates the position against the snapshotted values (not live vault values).
+
+**Epoch bump — CF-1 disposition (FIXED):**
+- `finalize_loop` now calls `vault::bump_epoch` so every completed loop advances the epoch monotonically.
+- `positions::record_and_check` epoch-check is now live (was previously inert).
+
+**CF-3 / CF-4 → Slice B** (margin leg partial-unwind / forced liquidation). **CF-2 → P3** (governance timelock).
+
+**Test results:** 71/71 unit tests pass. Build clean (only pre-existing deprecated-usage linter warnings on external stubs).
+
+**Known residual risks:**
+- `triloop::lp` is e2e-only; the full leg-read path (deposit/withdraw touching live DeepBook + margin + predict packages) is unproven on-chain until `margin-testnet` is rebuilt at Sui v52 (external MystenLabs blocker, unchanged from Plan 2b).
+- Multi-leg NAV math is unit-proven at the vault primitive level (`nav_tests`, `share_tests`, `vault_tests`).
+- Unified `current_nav_with` calling both legs simultaneously is proven in unit tests but the combined on-chain path awaits the same v52 rebuild.

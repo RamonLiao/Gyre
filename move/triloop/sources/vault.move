@@ -72,7 +72,7 @@ public(package) fun current_nav_with<Quote, Sleeve>(
     ironbank_value: u64,
     predict_value: u64,
 ): u128 {
-    nav::live_nav(balance::value(&vault.idle), ironbank_value, 0, predict_value, 0)
+    nav::live_nav(balance::value(&vault.idle), ironbank_value, /* payoff_floor */ 0, predict_value, /* margin_debt */ 0)
 }
 
 /// Idle-only NAV (iron_bank value 0, predict value 0). Used pre-install and by pure queries.
