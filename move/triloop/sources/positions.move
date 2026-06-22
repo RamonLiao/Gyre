@@ -71,4 +71,5 @@ public fun finalize_loop<Quote, Sleeve>(
     let LoopPosition { vault_id: _, epoch: _, expected_manager_id: _,
         max_leverage_bps: _, ltv_limit_bps: _ } = pos; // destructure-consume
     vault::end_loop(vault);
+    vault::bump_epoch(vault);
 }

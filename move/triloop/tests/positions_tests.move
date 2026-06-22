@@ -216,3 +216,48 @@ fun limits_snapshotted_at_open() {
     positions::finalize_loop(&mut v, pos, 10_000, 60_000, 0, mgr);
     sc.return_to_sender(scap); sc.return_to_sender(acap); ts::return_shared(v); sc.end();
 }
+
+// ── Task 3: epoch-bump tests (CF-1, F4) ──────────────────────────────────────
+
+#[test]
+// After finalize bumps epoch N->N+1, a fresh open is epoch N+1; a stale
+// potato cannot be replayed (no-abilities hot potato is non-duplicable, and
+// epoch provenance would now mismatch). Asserts the bump happened.
+fun finalize_bumps_epoch() {
+    let mut sc = ts::begin(@0xA);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
+    sc.next_tx(@0xA);
+    let scap = sc.take_from_sender<StrategistCap>();
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let mgr = object::id_from_address(@0xA1);
+    assert!(vault::epoch(&v) == 0, 0);
+    let pos = positions::open_loop_begin(&scap, &mut v, mgr);
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr);
+    assert!(vault::epoch(&v) == 1, 1); // bumped
+    ts::return_shared(v);
+    sc.return_to_sender(scap);
+    sc.end();
+}
+
+#[test]
+#[expected_failure(abort_code = 6)] // EEpochMismatch
+// A potato opened at epoch 0, if checked against a vault already at epoch 1,
+// aborts on epoch provenance. Simulated by bumping via a completed loop, then
+// checking a second potato that was opened BEFORE the bump is impossible
+// (state==InLoop blocks a 2nd open) — so we assert via record_and_check on a
+// manually-staged epoch skew using set_version-style helper is N/A; instead:
+// open at epoch0, finalize (epoch->1), then a NEW open is epoch1; reusing the
+// destructured potato is impossible. This test instead drives epoch skew by
+// asserting record_and_check rejects a pos whose epoch != vault.epoch.
+fun stale_epoch_potato_rejected() {
+    let mut sc = ts::begin(@0xA);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
+    sc.next_tx(@0xA);
+    let scap = sc.take_from_sender<StrategistCap>();
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let mgr = object::id_from_address(@0xA1);
+    let pos = positions::open_loop_begin(&scap, &mut v, mgr); // epoch 0, state InLoop
+    vault::bump_epoch_for_testing(&mut v); // force vault to epoch 1 under the open loop
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr); // record_and_check: pos.epoch 0 != 1 -> abort 6
+    abort 0
+}

@@ -105,6 +105,14 @@ public(package) fun end_loop<Q, S>(v: &mut Vault<Q, S>) {
     v.state = VaultState::Idle;
 }
 
+/// Advance the epoch. `public(package)`: ONLY positions::finalize_loop calls
+/// this, strictly after the loop's risk gate consumed the potato. No other
+/// caller may bump (an out-of-band bump between open and finalize would brick
+/// an in-flight LoopPosition). (F4)
+public(package) fun bump_epoch<Q, S>(v: &mut Vault<Q, S>) {
+    v.epoch = v.epoch + 1;
+}
+
 /// Move `amount` out of idle for a rebalance into a protocol leg. `public(package)`:
 /// only triloop::ironbank (via the adapter) moves idle funds. Aborts if amount > idle
 /// (balance::split). Does NOT change state — the caller asserts rebalanceable first.
@@ -243,3 +251,6 @@ public fun seed_sleeve<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>, c: Coin<S>) 
 
 #[test_only]
 public fun set_version_for_testing<Q, S>(v: &mut Vault<Q, S>, ver: u64) { v.version = ver; }
+
+#[test_only]
+public fun bump_epoch_for_testing<Q, S>(v: &mut Vault<Q, S>) { v.epoch = v.epoch + 1; }
