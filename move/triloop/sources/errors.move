@@ -22,7 +22,6 @@ const EWrongPool: u64 = 19;
 const EWrongPredict: u64 = 20;
 const EStaleMark: u64 = 21;
 const EMarkTooHigh: u64 = 22;
-const ELegConflict: u64 = 23;
 const EInvalidLimit: u64 = 24;
 
 public fun wrong_state(): u64 { EWrongState }
@@ -47,5 +46,4 @@ public fun wrong_pool(): u64 { EWrongPool }
 public fun wrong_predict(): u64 { EWrongPredict }
 public fun stale_mark(): u64 { EStaleMark }
 public fun mark_too_high(): u64 { EMarkTooHigh }
-public fun leg_conflict(): u64 { ELegConflict }
 public fun invalid_limit(): u64 { EInvalidLimit }

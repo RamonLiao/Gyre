@@ -2,6 +2,7 @@
 module triloop::vault_tests;
 
 use sui::coin;
+use sui::transfer;
 use sui::test_scenario as ts;
 use triloop::share;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
@@ -414,5 +415,25 @@ fun risk_limit_boundary_accept() {
     assert!(vault::ltv_limit_bps(&v) == 10_000, 3);
     ts::return_shared(v);
     sc.return_to_sender(cap);
+    sc.end();
+}
+
+#[test]
+fun current_nav_sums_all_installed_legs() {
+    let mut sc = ts::begin(@0xA);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
+    sc.next_tx(@0xA);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    // seed idle via a deposit priced at idle-only NAV (both legs 0)
+    let pay = coin::mint_for_testing<USDC>(1_000_000, sc.ctx());
+    let sh = vault::deposit(&mut v, pay, 0, 0, sc.ctx());
+    // both legs nonzero: NAV must be idle + ib + pv (no leg zeroed)
+    let nav_both = vault::current_nav_with(&v, 400_000, 250_000);
+    assert!(nav_both == (1_000_000u128 + 400_000 + 250_000), 0);
+    // single leg: other contributes exactly 0
+    assert!(vault::current_nav_with(&v, 400_000, 0) == (1_000_000u128 + 400_000), 1);
+    assert!(vault::current_nav_with(&v, 0, 250_000) == (1_000_000u128 + 250_000), 2);
+    transfer::public_transfer(sh, @0xA);
+    ts::return_shared(v);
     sc.end();
 }
