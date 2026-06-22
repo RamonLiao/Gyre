@@ -240,14 +240,9 @@ fun finalize_bumps_epoch() {
 }
 
 #[test, expected_failure(abort_code = 6, location = triloop::positions)] // EEpochMismatch
-// A potato opened at epoch 0, if checked against a vault already at epoch 1,
-// aborts on epoch provenance. Simulated by bumping via a completed loop, then
-// checking a second potato that was opened BEFORE the bump is impossible
-// (state==InLoop blocks a 2nd open) — so we assert via record_and_check on a
-// manually-staged epoch skew using set_version-style helper is N/A; instead:
-// open at epoch0, finalize (epoch->1), then a NEW open is epoch1; reusing the
-// destructured potato is impossible. This test instead drives epoch skew by
-// asserting record_and_check rejects a pos whose epoch != vault.epoch.
+// A potato opened at epoch 0, checked against a vault forced to epoch 1
+// (via bump_epoch_for_testing), aborts EEpochMismatch on the epoch provenance
+// assert in record_and_check — proving a stale-epoch potato is rejected.
 fun stale_epoch_potato_rejected() {
     let mut sc = ts::begin(@0xA);
     vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
