@@ -11,6 +11,7 @@ use triloop::nav;
 use triloop::share::SHARE;
 
 const VERSION: u64 = 1;
+const MAX_LEVERAGE_CEIL: u64 = 100_000;
 
 public enum VaultState has copy, drop, store { Idle, InLoop, Settling, Killed }
 
@@ -30,9 +31,18 @@ public struct Vault<phantom Quote, phantom Sleeve> has key {
     epoch: u64,
     last_fee_ts_ms: u64,
     state: VaultState,
+    max_leverage_bps: u64,
+    ltv_limit_bps: u64,
 }
 
-public fun create<Quote, Sleeve>(treasury: TreasuryCap<SHARE>, ctx: &mut TxContext) {
+public fun create<Quote, Sleeve>(
+    treasury: TreasuryCap<SHARE>,
+    max_leverage_bps: u64,
+    ltv_limit_bps: u64,
+    ctx: &mut TxContext,
+) {
+    assert!(ltv_limit_bps <= 10_000 && max_leverage_bps >= 10_000
+        && max_leverage_bps <= MAX_LEVERAGE_CEIL, errors::invalid_limit());
     let vault = Vault<Quote, Sleeve> {
         id: object::new(ctx),
         version: VERSION,
@@ -46,6 +56,8 @@ public fun create<Quote, Sleeve>(treasury: TreasuryCap<SHARE>, ctx: &mut TxConte
         epoch: 0,
         last_fee_ts_ms: 0,
         state: VaultState::Idle,
+        max_leverage_bps,
+        ltv_limit_bps,
     };
     transfer::share_object(vault);
     transfer::public_transfer(AdminCap { id: object::new(ctx) }, ctx.sender());
@@ -60,7 +72,7 @@ public(package) fun current_nav_with<Quote, Sleeve>(
     ironbank_value: u64,
     predict_value: u64,
 ): u128 {
-    nav::live_nav(balance::value(&vault.idle), ironbank_value, 0, predict_value, 0)
+    nav::live_nav(balance::value(&vault.idle), ironbank_value, /* payoff_floor */ 0, predict_value, /* margin_debt */ 0)
 }
 
 /// Idle-only NAV (iron_bank value 0, predict value 0). Used pre-install and by pure queries.
@@ -75,6 +87,8 @@ public fun version<Q, S>(v: &Vault<Q, S>): u64 { v.version }
 public fun is_killed<Q, S>(v: &Vault<Q, S>): bool { v.state == VaultState::Killed }
 public fun epoch<Q, S>(v: &Vault<Q, S>): u64 { v.epoch }
 public fun is_in_loop<Q, S>(v: &Vault<Q, S>): bool { v.state == VaultState::InLoop }
+public fun max_leverage_bps<Q, S>(v: &Vault<Q, S>): u64 { v.max_leverage_bps }
+public fun ltv_limit_bps<Q, S>(v: &Vault<Q, S>): u64 { v.ltv_limit_bps }
 
 /// Open the loop: assert entry preconditions, flip Idle -> InLoop.
 /// `public(package)`: only triloop::positions drives loop state; keeps `state` private.
@@ -89,6 +103,14 @@ public(package) fun start_loop<Q, S>(v: &mut Vault<Q, S>) {
 public(package) fun end_loop<Q, S>(v: &mut Vault<Q, S>) {
     assert!(v.state == VaultState::InLoop, errors::wrong_state());
     v.state = VaultState::Idle;
+}
+
+/// Advance the epoch. `public(package)`: ONLY positions::finalize_loop calls
+/// this, strictly after the loop's risk gate consumed the potato. No other
+/// caller may bump (an out-of-band bump between open and finalize would brick
+/// an in-flight LoopPosition). (F4)
+public(package) fun bump_epoch<Q, S>(v: &mut Vault<Q, S>) {
+    v.epoch = v.epoch + 1;
 }
 
 /// Move `amount` out of idle for a rebalance into a protocol leg. `public(package)`:
@@ -199,6 +221,15 @@ public(package) fun return_sleeve<Quote, Sleeve>(
     balance::join(&mut vault.sleeve, funds);
 }
 
+public fun set_risk_limits<Q, S>(
+    _: &AdminCap, vault: &mut Vault<Q, S>, max_leverage_bps: u64, ltv_limit_bps: u64,
+) {
+    assert!(ltv_limit_bps <= 10_000 && max_leverage_bps >= 10_000
+        && max_leverage_bps <= MAX_LEVERAGE_CEIL, errors::invalid_limit());
+    vault.max_leverage_bps = max_leverage_bps;
+    vault.ltv_limit_bps = ltv_limit_bps;
+}
+
 public fun kill<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>) {
     vault.state = VaultState::Killed;
 }
@@ -220,3 +251,6 @@ public fun seed_sleeve<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>, c: Coin<S>) 
 
 #[test_only]
 public fun set_version_for_testing<Q, S>(v: &mut Vault<Q, S>, ver: u64) { v.version = ver; }
+
+#[test_only]
+public fun bump_epoch_for_testing<Q, S>(v: &mut Vault<Q, S>) { v.epoch = v.epoch + 1; }

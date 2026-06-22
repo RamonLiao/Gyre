@@ -1,15 +1,13 @@
-/// Public iron_bank business layer (Plan 2a). LP deposit/withdraw read the EXACT
-/// supply value from the real &MarginPool (0 when no cap installed) and forward it
-/// to the dep-free vault pricing. NOT Move-unit-testable — build + TS e2e only.
+/// Public iron_bank business layer (Plan 2a / Slice A). LP deposit/withdraw now go
+/// through triloop::lp (unified multi-leg entry). This module retains the AdminCap
+/// install entry and the StrategistCap rebalance entries only.
+/// NOT Move-unit-testable — build + TS e2e only.
 module triloop::ironbank;
 
 use sui::clock::Clock;
 use sui::coin::{Self, Coin};
 use sui::event;
 use triloop::ironbank_adapter as adapter;
-use triloop::predict_adapter;
-use triloop::errors;
-use triloop::share::SHARE;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use deepbook_margin::margin_pool::MarginPool;
 use deepbook_margin::margin_registry::MarginRegistry;
@@ -25,40 +23,7 @@ public fun install_supplier_cap<Q, S>(
     clock: &Clock,
     ctx: &mut TxContext,
 ) {
-    assert!(!predict_adapter::is_installed(vault::uid(vault)), errors::leg_conflict());
     adapter::install_cap(vault::uid_mut(vault), pool, registry, clock, ctx);
-}
-
-/// Read exact iron_bank value (0 if no cap yet), then price the deposit off it.
-public fun deposit<Q, S>(
-    vault: &mut Vault<Q, S>,
-    payment: Coin<Q>,
-    pool: &MarginPool<Q>,
-    clock: &Clock,
-    ctx: &mut TxContext,
-): Coin<SHARE> {
-    let value = read_value(vault, pool, clock);
-    vault::deposit(vault, payment, value, 0, ctx)
-}
-
-public fun withdraw<Q, S>(
-    vault: &mut Vault<Q, S>,
-    shares: Coin<SHARE>,
-    pool: &MarginPool<Q>,
-    clock: &Clock,
-    ctx: &mut TxContext,
-): Coin<Q> {
-    let value = read_value(vault, pool, clock);
-    vault::withdraw(vault, shares, value, 0, ctx)
-}
-
-/// Exact value via the adapter, or 0 before install (so deposit works pre-iron_bank).
-fun read_value<Q, S>(vault: &Vault<Q, S>, pool: &MarginPool<Q>, clock: &Clock): u64 {
-    if (adapter::has_cap(vault::uid(vault))) {
-        adapter::supply_value(vault::uid(vault), pool, clock)
-    } else {
-        0
-    }
 }
 
 // ── StrategistCap rebalance ──────────────────────────────────────────────────

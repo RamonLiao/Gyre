@@ -1,17 +1,13 @@
-/// Public Predict LP-supply business layer (Plan 2b). deposit/withdraw price off the
-/// keeper-pushed predict mark (deposit asserts freshness; withdraw uses it as a
-/// conservative floor). supply/withdraw = StrategistCap Idle rebalance over the DUSDC
-/// sleeve. Build + e2e only. CF-1: passes ironbank_value 0 (single-leg pricing).
+/// Public Predict LP-supply business layer (Plan 2b / Slice A). LP deposit/withdraw
+/// now go through triloop::lp (unified multi-leg entry). This module retains the
+/// AdminCap install entry and the StrategistCap rebalance + update_mark entries only.
+/// Build + e2e only.
 module triloop::predict;
 
 use sui::clock::Clock;
 use sui::coin::{Self, Coin};
 use sui::event;
-use triloop::nav;
 use triloop::predict_adapter as adapter;
-use triloop::errors;
-use triloop::ironbank_adapter;
-use triloop::share::SHARE;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use predict::predict::Predict;
 
@@ -20,35 +16,7 @@ public struct PredictWithdrawn has copy, drop { vault_id: ID, payout: u64, held_
 public struct MarkUpdated has copy, drop { vault_id: ID, value: u64, ts_ms: u64, epoch: u64 }
 
 public fun install_predict<Q, S>(_: &AdminCap, vault: &mut Vault<Q, S>, predict: &Predict) {
-    assert!(!ironbank_adapter::has_cap(vault::uid(vault)), errors::leg_conflict());
     adapter::install(vault::uid_mut(vault), predict);
-}
-
-/// Deposit priced off the marked predict value; asserts the mark is fresh when a
-/// position is held (a stale/too-high mark must not let a depositor dilute LPs).
-public fun deposit<Q, S>(
-    vault: &mut Vault<Q, S>, payment: Coin<Q>, clock: &Clock, ctx: &mut TxContext,
-): Coin<SHARE> {
-    let value = read_fresh_mark(vault, clock);
-    vault::deposit(vault, payment, 0, value, ctx)
-}
-
-/// Withdraw priced off the marked value used as a conservative floor (no freshness
-/// assert — an old floor only under-pays the withdrawer, always safe for remaining LPs).
-public fun withdraw<Q, S>(
-    vault: &mut Vault<Q, S>, shares: Coin<SHARE>, clock: &Clock, ctx: &mut TxContext,
-): Coin<Q> {
-    let _ = clock;
-    let (value, _ts) = adapter::read_mark(vault::uid(vault));
-    vault::withdraw(vault, shares, 0, value, ctx)
-}
-
-fun read_fresh_mark<Q, S>(vault: &Vault<Q, S>, clock: &Clock): u64 {
-    let (value, ts) = adapter::read_mark(vault::uid(vault));
-    if (adapter::has_plp(vault::uid(vault))) {
-        assert!(nav::mark_fresh(ts, clock.timestamp_ms()), errors::stale_mark());
-    };
-    value
 }
 
 public fun supply_to_predict<Q, S>(

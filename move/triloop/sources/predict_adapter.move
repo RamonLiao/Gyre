@@ -28,8 +28,6 @@ fun assert_predict(vault_uid: &UID, predict: &Predict) {
     assert!(object::id(predict) == pinned, errors::wrong_predict());
 }
 
-public(package) fun is_installed(vault_uid: &UID): bool { df::exists(vault_uid, PredictKey()) }
-
 public(package) fun has_plp(vault_uid: &UID): bool { df::exists(vault_uid, PlpKey()) }
 
 public(package) fun held_plp(vault_uid: &UID): u64 {
