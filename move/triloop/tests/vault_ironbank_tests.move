@@ -13,7 +13,7 @@ public struct DUSDC has drop {}
 #[test_only]
 fun new_vault(sc: &mut ts::Scenario): Vault<USDC, DUSDC> {
     let treasury = coin::create_treasury_cap_for_testing<SHARE>(sc.ctx());
-    vault::create<USDC, DUSDC>(treasury, sc.ctx());
+    vault::create<USDC, DUSDC>(treasury, 30_000, 8_000, sc.ctx());
     sc.next_tx(@0xA);
     ts::take_shared<Vault<USDC, DUSDC>>(sc)
 }

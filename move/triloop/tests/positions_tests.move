@@ -11,7 +11,7 @@ public struct DUSDC has drop {}
 
 // Helper: build a shared vault and return the StrategistCap to the sender.
 fun new_vault(sc: &mut ts::Scenario, admin: address) {
-    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
     sc.next_tx(admin);
 }
 
@@ -85,9 +85,9 @@ fun finalize_aborts_on_cross_vault_potato() {
     let admin = @0xA;
     let mut sc = ts::begin(admin);
     // vault 1
-    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
     // vault 2
-    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), sc.ctx());
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
     sc.next_tx(admin);
     let mut v1 = sc.take_shared<Vault<USDC, DUSDC>>();
     let mut v2 = sc.take_shared<Vault<USDC, DUSDC>>();
