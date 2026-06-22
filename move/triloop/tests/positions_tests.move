@@ -51,7 +51,7 @@ fun finalize_aborts_on_leverage() {
     let cap = sc.take_from_sender<StrategistCap>();
     let mgr = object::id_from_address(@0xBEEF);
     let pos = positions::open_loop_begin(&cap, &mut v, mgr);
-    // collateral 10_000, borrowed 100_000 → leverage 110_000 bps > max 30_000 → abort 2
+    // collateral 10_000, borrowed 100_000 → leverage_bps = (10_000+100_000)/10_000 * 10_000 = 110_000 > max 30_000 → abort 2
     // ltv 100_000/10_000 = 10_000 bps ≤ 10_000 → would pass, but leverage fires first
     positions::finalize_loop(&mut v, pos, 10_000, 100_000, 0, mgr);
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
@@ -180,6 +180,25 @@ fun monkey_at_limit_passes() {
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
 }
 
+#[test]
+fun monkey_at_leverage_limit_passes() {
+    // leverage exactly at max_leverage (the `<=` boundary).
+    // collateral=10_000, borrowed=20_000, payoff_floor=10_000
+    // → leverage_bps = (10_000+20_000)/10_000 * 10_000 = 30_000 == max_leverage 30_000 → passes (<=).
+    // → ltv_bps = 20_000/(10_000+10_000) * 10_000 = 10_000 == ltv_limit 10_000 → passes (<=).
+    // vault: max_leverage=30_000, ltv_limit=10_000. Both gates pass exactly at their limits.
+    let mut sc = ts::begin(@0xA);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 10_000, sc.ctx());
+    sc.next_tx(@0xA);
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let cap = sc.take_from_sender<StrategistCap>();
+    let mgr = object::id_from_address(@0xBEEF);
+    let pos = positions::open_loop_begin(&cap, &mut v, mgr);
+    positions::finalize_loop(&mut v, pos, 10_000, 20_000, 10_000, mgr);
+    assert!(!vault::is_in_loop(&v), 0);
+    sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
+
 #[test, expected_failure(abort_code = 2, location = triloop::ltv)] // ELeverageExceeded
 // Limits in force are snapshotted at open: loosening the vault AFTER open
 // does not relax the gate for the open loop.
@@ -195,5 +214,5 @@ fun limits_snapshotted_at_open() {
     vault::set_risk_limits(&acap, &mut v, 100_000, 10_000);   // loosen AFTER open
     // leverage_bps(10_000, 60_000) = 70_000 > snapshotted 30_000 -> still aborts
     positions::finalize_loop(&mut v, pos, 10_000, 60_000, 0, mgr);
-    abort 0
+    sc.return_to_sender(scap); sc.return_to_sender(acap); ts::return_shared(v); sc.end();
 }
