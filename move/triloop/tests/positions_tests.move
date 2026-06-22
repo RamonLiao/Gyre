@@ -3,7 +3,7 @@ module triloop::positions_tests;
 
 use sui::test_scenario as ts;
 use triloop::share;
-use triloop::vault::{Self, Vault, StrategistCap};
+use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use triloop::positions::{Self, LoopPosition};
 
 public struct USDC has drop {}
@@ -29,7 +29,7 @@ fun open_loop_begin_binds_provenance_and_flips_state() {
 
     // Consume the potato (hot potato has no drop) via finalize — added in Task 4.
     // Until Task 4 exists, this test will not compile; that's expected (see Step 3).
-    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr, 30_000, 8_000);
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr);
     assert!(!vault::is_in_loop(&v), 1);
 
     sc.return_to_sender(cap);
@@ -43,13 +43,17 @@ fun open_loop_begin_binds_provenance_and_flips_state() {
 fun finalize_aborts_on_leverage() {
     let admin = @0xA;
     let mut sc = ts::begin(admin);
-    new_vault(&mut sc, admin);
+    // Dedicated vault: ltv_limit=10_000 (max valid) so ltv gate passes at boundary,
+    // leverage gate fires first. leverage (110_000) > max_leverage 30_000 → abort 2.
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 10_000, sc.ctx());
+    sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
     let cap = sc.take_from_sender<StrategistCap>();
     let mgr = object::id_from_address(@0xBEEF);
     let pos = positions::open_loop_begin(&cap, &mut v, mgr);
     // collateral 10_000, borrowed 100_000 → leverage 110_000 bps > max 30_000 → abort 2
-    positions::finalize_loop(&mut v, pos, 10_000, 100_000, 0, mgr, 30_000, 90_000);
+    // ltv 100_000/10_000 = 10_000 bps ≤ 10_000 → would pass, but leverage fires first
+    positions::finalize_loop(&mut v, pos, 10_000, 100_000, 0, mgr);
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
 }
 
@@ -57,13 +61,15 @@ fun finalize_aborts_on_leverage() {
 fun finalize_aborts_on_ltv() {
     let admin = @0xA;
     let mut sc = ts::begin(admin);
-    new_vault(&mut sc, admin);
+    // Dedicated vault: ltv_limit=1_000 so the tight ltv gate fires.
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 1_000, sc.ctx());
+    sc.next_tx(admin);
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
     let cap = sc.take_from_sender<StrategistCap>();
     let mgr = object::id_from_address(@0xBEEF);
     let pos = positions::open_loop_begin(&cap, &mut v, mgr);
-    // leverage 12_000 <= 30_000 ok; ltv 2_000 bps > limit 1_000 → abort 3
-    positions::finalize_loop(&mut v, pos, 10_000, 2_000, 0, mgr, 30_000, 1_000);
+    // leverage (12_000/10_000)*10_000=12_000 ≤ 30_000 passes; ltv 2_000 > 1_000 → abort 3
+    positions::finalize_loop(&mut v, pos, 10_000, 2_000, 0, mgr);
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
 }
 
@@ -76,7 +82,7 @@ fun finalize_aborts_on_manager_swap() {
     let cap = sc.take_from_sender<StrategistCap>();
     let pos = positions::open_loop_begin(&cap, &mut v, object::id_from_address(@0xA1));
     // finalize against a DIFFERENT manager → EPredictManagerMismatch
-    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, object::id_from_address(@0xB2), 30_000, 8_000);
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, object::id_from_address(@0xB2));
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
 }
 
@@ -95,7 +101,7 @@ fun finalize_aborts_on_cross_vault_potato() {
     let mgr = object::id_from_address(@0xBEEF);
     let pos = positions::open_loop_begin(&cap, &mut v1, mgr); // bound to v1
     // finalize against v2 → pos.vault_id != id(v2) → EVaultMismatch (fires before end_loop)
-    positions::finalize_loop(&mut v2, pos, 10_000, 0, 0, mgr, 30_000, 8_000);
+    positions::finalize_loop(&mut v2, pos, 10_000, 0, 0, mgr);
     sc.return_to_sender(cap); ts::return_shared(v1); ts::return_shared(v2); sc.end();
 }
 
@@ -110,8 +116,8 @@ fun open_aborts_when_already_in_loop() {
     let pos1 = positions::open_loop_begin(&cap, &mut v, mgr);
     let pos2 = positions::open_loop_begin(&cap, &mut v, mgr); // aborts: state == InLoop
     // Unreachable at runtime, but compiler needs both potatoes consumed:
-    positions::finalize_loop(&mut v, pos1, 10_000, 0, 0, mgr, 30_000, 8_000);
-    positions::finalize_loop(&mut v, pos2, 10_000, 0, 0, mgr, 30_000, 8_000);
+    positions::finalize_loop(&mut v, pos1, 10_000, 0, 0, mgr);
+    positions::finalize_loop(&mut v, pos2, 10_000, 0, 0, mgr);
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
 }
 
@@ -126,7 +132,7 @@ fun open_aborts_when_killed() {
     let scap = sc.take_from_sender<StrategistCap>();
     let mgr = object::id_from_address(@0xBEEF);
     let pos = positions::open_loop_begin(&scap, &mut v, mgr); // aborts: killed
-    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr, 30_000, 8_000); // unreachable, consumes
+    positions::finalize_loop(&mut v, pos, 10_000, 0, 0, mgr); // unreachable, consumes
     sc.return_to_sender(acap); sc.return_to_sender(scap); ts::return_shared(v); sc.end();
 }
 
@@ -148,7 +154,7 @@ fun prop_in_bounds_loop_always_round_trips(c: u64, b: u64) {
 
     let pos = positions::open_loop_begin(&cap, &mut v, mgr);
     // floor = 0 (conservative). max_leverage 30_000 bps (3x), ltv_limit 8_000 bps (80%).
-    positions::finalize_loop(&mut v, pos, collateral, borrowed, 0, mgr, 30_000, 8_000);
+    positions::finalize_loop(&mut v, pos, collateral, borrowed, 0, mgr);
     assert!(!vault::is_in_loop(&v), 0); // round-trip back to Idle
 
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
@@ -158,9 +164,10 @@ fun prop_in_bounds_loop_always_round_trips(c: u64, b: u64) {
 // finalize_aborts_on_leverage / finalize_aborts_on_ltv.
 #[test]
 fun monkey_at_limit_passes() {
-    // Boundary: leverage exactly at max passes. collateral 10_000, borrowed 20_000
-    // → leverage (30_000/10_000)*10_000 = 30_000 bps == max. ltv 20_000/10_000 = 20_000;
-    // set ltv_limit 20_000 so both are exactly at limit (<=) → passes.
+    // Boundary: ltv exactly at limit passes. collateral 10_000, borrowed 8_000
+    // → ltv (8_000/10_000)*10_000 = 8_000 bps == ltv_limit (vault default 8_000) → passes.
+    // leverage (18_000/10_000)*10_000 = 18_000 bps ≤ 30_000 → passes.
+    // Both gates pass at (or under) their limits → round-trip succeeds.
     let admin = @0xA;
     let mut sc = ts::begin(admin);
     new_vault(&mut sc, admin);
@@ -168,7 +175,25 @@ fun monkey_at_limit_passes() {
     let cap = sc.take_from_sender<StrategistCap>();
     let mgr = object::id_from_address(@0xBEEF);
     let pos = positions::open_loop_begin(&cap, &mut v, mgr);
-    positions::finalize_loop(&mut v, pos, 10_000, 20_000, 0, mgr, 30_000, 20_000);
+    positions::finalize_loop(&mut v, pos, 10_000, 8_000, 0, mgr);
     assert!(!vault::is_in_loop(&v), 0);
     sc.return_to_sender(cap); ts::return_shared(v); sc.end();
+}
+
+#[test, expected_failure(abort_code = 2, location = triloop::ltv)] // ELeverageExceeded
+// Limits in force are snapshotted at open: loosening the vault AFTER open
+// does not relax the gate for the open loop.
+fun limits_snapshotted_at_open() {
+    let mut sc = ts::begin(@0xA);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
+    sc.next_tx(@0xA);
+    let scap = sc.take_from_sender<StrategistCap>();
+    let acap = sc.take_from_sender<AdminCap>();
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    let mgr = object::id_from_address(@0xA1);
+    let pos = positions::open_loop_begin(&scap, &mut v, mgr); // snapshots 30_000 / 8_000
+    vault::set_risk_limits(&acap, &mut v, 100_000, 10_000);   // loosen AFTER open
+    // leverage_bps(10_000, 60_000) = 70_000 > snapshotted 30_000 -> still aborts
+    positions::finalize_loop(&mut v, pos, 10_000, 60_000, 0, mgr);
+    abort 0
 }
