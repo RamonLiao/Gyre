@@ -8,7 +8,6 @@ use sui::clock::Clock;
 use sui::coin::{Self, Coin};
 use sui::event;
 use triloop::predict_adapter as adapter;
-use triloop::errors;
 use triloop::vault::{Self, Vault, AdminCap, StrategistCap};
 use predict::predict::Predict;
 
