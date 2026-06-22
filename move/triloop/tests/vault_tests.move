@@ -388,7 +388,7 @@ fun set_risk_limits_updates() {
     sc.end();
 }
 
-#[test, expected_failure(abort_code = 24)] // EInvalidLimit
+#[test, expected_failure(abort_code = 24, location = triloop::vault)] // EInvalidLimit
 fun set_risk_limits_rejects_bad_ltv() {
     let mut sc = ts::begin(@0xA);
     vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 30_000, 8_000, sc.ctx());
@@ -397,4 +397,22 @@ fun set_risk_limits_rejects_bad_ltv() {
     let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
     vault::set_risk_limits(&cap, &mut v, 30_000, 10_001); // ltv > 10_000
     abort 0
+}
+
+#[test]
+fun risk_limit_boundary_accept() {
+    // Validates extreme-but-valid corners: min leverage with ltv=0, and max leverage with ltv=10_000.
+    let mut sc = ts::begin(@0xA);
+    vault::create<USDC, DUSDC>(share::new_treasury_for_testing(sc.ctx()), 10_000, 0, sc.ctx());
+    sc.next_tx(@0xA);
+    let cap = sc.take_from_sender<AdminCap>();
+    let mut v = sc.take_shared<Vault<USDC, DUSDC>>();
+    assert!(vault::max_leverage_bps(&v) == 10_000, 0);
+    assert!(vault::ltv_limit_bps(&v) == 0, 1);
+    vault::set_risk_limits(&cap, &mut v, 100_000, 10_000);
+    assert!(vault::max_leverage_bps(&v) == 100_000, 2);
+    assert!(vault::ltv_limit_bps(&v) == 10_000, 3);
+    ts::return_shared(v);
+    sc.return_to_sender(cap);
+    sc.end();
 }
