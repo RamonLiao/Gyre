@@ -239,8 +239,7 @@ fun finalize_bumps_epoch() {
     sc.end();
 }
 
-#[test]
-#[expected_failure(abort_code = 6)] // EEpochMismatch
+#[test, expected_failure(abort_code = 6, location = triloop::positions)] // EEpochMismatch
 // A potato opened at epoch 0, if checked against a vault already at epoch 1,
 // aborts on epoch provenance. Simulated by bumping via a completed loop, then
 // checking a second potato that was opened BEFORE the bump is impossible
